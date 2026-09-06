@@ -28,6 +28,7 @@
 #include "freertos/FreeRTOS.h"
 
 #include "border_router_launch.h"
+#include "donglem_status.h"
 #include "esp_br_web.h"
 
 #define TAG "esp_ot_br"
@@ -88,6 +89,7 @@ void app_main(void)
     ESP_ERROR_CHECK(init_spiffs());
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
+    ESP_ERROR_CHECK(donglem_status_init());
 
 #if !CONFIG_OPENTHREAD_BR_AUTO_START && CONFIG_EXAMPLE_CONNECT_ETHERNET
 // TODO: Add a mechanism for connecting ETH manually.
