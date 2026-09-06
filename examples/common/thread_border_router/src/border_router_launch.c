@@ -52,6 +52,8 @@
 #endif
 #include "ot_examples_common.h"
 
+void tcp_cli_start(void);
+
 #if !CONFIG_EXAMPLE_CONNECT_WIFI && !CONFIG_EXAMPLE_CONNECT_ETHERNET
 #error No backbone netif!
 #endif
@@ -95,10 +97,43 @@ static bool wifi_config_save_and_connect(const char *ssid, const char *password)
 }
 #endif
 
+static esp_netif_t *get_active_backbone_netif(void)
+{
+#if CONFIG_EXAMPLE_CONNECT_ETHERNET
+    esp_netif_t *eth = get_example_netif_from_desc(EXAMPLE_NETIF_DESC_ETH);
+    if (eth != NULL) {
+        esp_netif_ip_info_t ip;
+        if (esp_netif_get_ip_info(eth, &ip) == ESP_OK && ip.ip.addr != 0) {
+            ESP_LOGI(TAG, "Using Ethernet as OpenThread backbone");
+            return eth;
+        }
+    }
+#endif
+
+#if CONFIG_EXAMPLE_CONNECT_WIFI
+    esp_netif_t *wifi = get_example_netif_from_desc(EXAMPLE_NETIF_DESC_STA);
+    if (wifi != NULL) {
+        esp_netif_ip_info_t ip;
+        if (esp_netif_get_ip_info(wifi, &ip) == ESP_OK && ip.ip.addr != 0) {
+            ESP_LOGI(TAG, "Using Wi-Fi as OpenThread backbone");
+            return wifi;
+        }
+    }
+#endif
+
+    return NULL;
+}
+
+
 #if CONFIG_OPENTHREAD_BR_AUTO_START
 static void ot_br_init(void *ctx)
 {
-#if CONFIG_EXAMPLE_CONNECT_WIFI
+
+#if CONFIG_EXAMPLE_CONNECT_ETHERNET
+    ESP_LOGI(TAG, "B4: starting Ethernet backbone");
+    ESP_ERROR_CHECK(example_ethernet_connect());
+    ESP_LOGI(TAG, "B4: Ethernet connected");
+#elif CONFIG_EXAMPLE_CONNECT_WIFI
     // Wi-Fi connection mode - two ways to get Wi-Fi parameters:
     // 1. CONFIG_OPENTHREAD_BR_SOFTAP_SETUP: via SoftAP Web interface
     // 2. CONFIG_EXAMPLE_WIFI_SSID: from Kconfig
@@ -116,38 +151,47 @@ static void ot_br_init(void *ctx)
         ESP_LOGI(TAG, "Connected to Wi-Fi: %s", wifi_ssid);
     } else {
 #if CONFIG_OPENTHREAD_BR_SOFTAP_SETUP
-        // SoftAP Wi-Fi configuration mode
         esp_br_wifi_config_start();
 
-        // Wait for user to configure Wi-Fi via web interface (wait forever)
-        esp_br_wifi_config_get_configured_wifi(wifi_ssid, sizeof(wifi_ssid), wifi_password, sizeof(wifi_password), 0);
+        esp_br_wifi_config_get_configured_wifi(
+            wifi_ssid,
+            sizeof(wifi_ssid),
+            wifi_password,
+            sizeof(wifi_password),
+            0);
 
-        // Stop SoftAP mode
         esp_br_wifi_config_stop();
 #else
-        // Standard Wi-Fi connection mode - get from Kconfig
         strncpy(wifi_ssid, CONFIG_EXAMPLE_WIFI_SSID, sizeof(wifi_ssid) - 1);
         wifi_ssid[sizeof(wifi_ssid) - 1] = '\0';
+
         strncpy(wifi_password, CONFIG_EXAMPLE_WIFI_PASSWORD, sizeof(wifi_password) - 1);
         wifi_password[sizeof(wifi_password) - 1] = '\0';
 #endif
 
-        // Connect to Wi-Fi and save to NVS
         if (!wifi_config_save_and_connect(wifi_ssid, wifi_password)) {
-            // In auto-start mode, Wi-Fi must be configured and connected before initializing the OpenThread stack
             ESP_LOGE(TAG, "Failed to connect to Wi-Fi: %s", wifi_ssid);
             ESP_LOGE(TAG, "Rebooting ... to try again");
             esp_restart();
         }
     }
-#elif CONFIG_EXAMPLE_CONNECT_ETHERNET
-    // Ethernet connection mode
-    ESP_ERROR_CHECK(example_ethernet_connect());
-#endif // CONFIG_EXAMPLE_CONNECT_WIFI || CONFIG_EXAMPLE_CONNECT_ETHERNET
+#endif
 
     esp_openthread_lock_acquire(portMAX_DELAY);
-    esp_openthread_set_backbone_netif(get_example_netif());
+
+    esp_netif_t *backbone_netif = get_active_backbone_netif();
+
+    if (backbone_netif == NULL) {
+        ESP_LOGE(TAG, "No active backbone network interface");
+        esp_openthread_lock_release();
+        vTaskDelete(NULL);
+        return;
+    }
+
+    esp_openthread_set_backbone_netif(backbone_netif);
     ESP_ERROR_CHECK(esp_openthread_border_router_init());
+
+
 #if CONFIG_EXAMPLE_CONNECT_WIFI
     esp_ot_wifi_border_router_init_flag_set(true);
 #endif
@@ -197,6 +241,9 @@ void launch_openthread_border_router(const esp_openthread_config_t *config,
 #endif
 
     ESP_ERROR_CHECK(esp_openthread_start(config));
+
+    tcp_cli_start();
+
 #if CONFIG_AUTO_UPDATE_RCP
     esp_ot_update_rcp_if_different();
 #endif
