@@ -1,0 +1,64 @@
+diff --git a/components/openthread/src/esp_openthread_cli.c b/components/openthread/src/esp_openthread_cli.c
+index f87e39f017b..4760109b943 100644
+--- a/components/openthread/src/esp_openthread_cli.c
++++ b/components/openthread/src/esp_openthread_cli.c
+@@ -27,17 +27,58 @@
+ 
+ static TaskHandle_t s_cli_task;
+ 
++typedef int (*esp_ot_cli_secondary_output_cb_t)(
++    void *context,
++    const char *format,
++    va_list args);
++
++static esp_ot_cli_secondary_output_cb_t s_secondary_output_cb = NULL;
++static void *s_secondary_output_context = NULL;
++
++void esp_openthread_cli_set_secondary_output(
++    esp_ot_cli_secondary_output_cb_t callback,
++    void *context)
++{
++    s_secondary_output_cb = callback;
++    s_secondary_output_context = context;
++}
++
+ static int cli_output_callback(void *context, const char *format, va_list args)
+ {
+     char prompt_check[3];
+     int ret = 0;
+ 
+-    vsnprintf(prompt_check, sizeof(prompt_check), format, args);
++    va_list args_check;
++    va_copy(args_check, args);
++    vsnprintf(prompt_check, sizeof(prompt_check), format, args_check);
++    va_end(args_check);
++
+     if (!strncmp(prompt_check, "> ", sizeof(prompt_check)) && s_cli_task) {
++        if (s_secondary_output_cb != NULL) {
++            va_list args_secondary;
++            va_copy(args_secondary, args);
++            s_secondary_output_cb(
++                s_secondary_output_context,
++                format,
++                args_secondary);
++            va_end(args_secondary);
++        }
++
+         xTaskNotifyGive(s_cli_task);
+     } else {
++        if (s_secondary_output_cb != NULL) {
++            va_list args_secondary;
++            va_copy(args_secondary, args);
++            s_secondary_output_cb(
++                s_secondary_output_context,
++                format,
++                args_secondary);
++            va_end(args_secondary);
++        }
++
+         ret = vprintf(format, args);
+     }
++
+     return ret;
+ }
+ 
