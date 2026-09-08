@@ -10,6 +10,7 @@
 #include <stddef.h>
 
 #include "esp_event.h"
+#include "esp_http_server.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -27,6 +28,19 @@ typedef enum {
  * @return true when the web server is ready to accept connections
  */
 bool esp_br_web_is_server_started(void);
+
+/**
+ * @brief Register application-specific URI handlers.
+ *
+ * Handlers must be registered before esp_br_web_start() is called.
+ * The handler array must remain valid for the lifetime of the web server.
+ *
+ * @param[in] handlers Array of HTTP URI handlers.
+ * @param[in] count Number of handlers in the array.
+ *
+ * @return ESP_OK on success.
+ */
+esp_err_t esp_br_web_register_uri_handlers(const httpd_uri_t *handlers, size_t count);
 
 /**
  * @brief Start border router web server, which provides REST APIs and GUI

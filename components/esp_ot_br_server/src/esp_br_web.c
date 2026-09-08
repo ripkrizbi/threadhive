@@ -75,6 +75,11 @@ typedef struct http_server {
 
 static http_server_t s_server = {NULL, {"", ""}, 80}; /* the instance of server */
 
+#define MAX_CUSTOM_URI_HANDLERS 8
+
+static httpd_uri_t s_custom_uri_handlers[MAX_CUSTOM_URI_HANDLERS];
+static size_t s_custom_uri_handler_count = 0;
+
 /**
  * @brief The basic parameter definition for parsing url
  */
@@ -384,6 +389,29 @@ static cJSON *resource_status(char *error, char *msg)
     cJSON_AddItemToObject(root, "ErrorCode", cJSON_CreateString(error));
     cJSON_AddItemToObject(root, "ErrorMessage", cJSON_CreateString(msg));
     return root;
+}
+
+esp_err_t esp_br_web_register_uri_handlers(const httpd_uri_t *handlers, size_t count)
+{
+    ESP_RETURN_ON_FALSE(handlers != NULL, ESP_ERR_INVALID_ARG,
+                        WEB_TAG, "handlers is NULL");
+    ESP_RETURN_ON_FALSE(count > 0, ESP_ERR_INVALID_ARG,
+                        WEB_TAG, "handler count is zero");
+    ESP_RETURN_ON_FALSE(s_server.handle == NULL, ESP_ERR_INVALID_STATE,
+                        WEB_TAG, "web server already started");
+    ESP_RETURN_ON_FALSE(
+        s_custom_uri_handler_count + count <= MAX_CUSTOM_URI_HANDLERS,
+        ESP_ERR_NO_MEM,
+        WEB_TAG,
+        "too many custom URI handlers");
+
+    memcpy(&s_custom_uri_handlers[s_custom_uri_handler_count],
+           handlers,
+           count * sizeof(httpd_uri_t));
+
+    s_custom_uri_handler_count += count;
+
+    return ESP_OK;
 }
 
 static esp_err_t httpd_server_register_http_uri(const http_server_t *server, httpd_uri_t *uris, uint8_t size)
@@ -1500,8 +1528,12 @@ static httpd_handle_t *start_esp_br_http_server(const char *base_path)
     strlcpy(s_server.data.base_path, base_path, ESP_VFS_PATH_MAX + 1);
 
     httpd_config_t config = HTTPD_DEFAULT_CONFIG();
-    config.max_uri_handlers = (sizeof(s_resource_handlers) + sizeof(s_web_gui_handlers)) / sizeof(httpd_uri_t) + 2;
-    config.max_resp_headers = (sizeof(s_resource_handlers) + sizeof(s_web_gui_handlers)) / sizeof(httpd_uri_t) + 2;
+    config.max_uri_handlers =
+        (sizeof(s_resource_handlers) + sizeof(s_web_gui_handlers)) / sizeof(httpd_uri_t)
+        + s_custom_uri_handler_count + 2;
+    config.max_resp_headers =
+        (sizeof(s_resource_handlers) + sizeof(s_web_gui_handlers)) / sizeof(httpd_uri_t)
+        + s_custom_uri_handler_count + 2;
     config.uri_match_fn = httpd_uri_match_wildcard;
     config.stack_size = 8 * 1024;
     config.max_open_sockets = 7;
@@ -1520,7 +1552,30 @@ static httpd_handle_t *start_esp_br_http_server(const char *base_path)
 
     httpd_server_register_http_uri(&s_server, s_resource_handlers, sizeof(s_resource_handlers) / sizeof(httpd_uri_t));
     httpd_server_register_http_uri(&s_server, s_web_gui_handlers, sizeof(s_web_gui_handlers) / sizeof(httpd_uri_t));
-    httpd_register_uri_handler(s_server.handle, &default_uris_get);
+
+    if (s_custom_uri_handler_count > 0) {
+        esp_err_t err = httpd_server_register_http_uri(
+            &s_server,
+            s_custom_uri_handlers,
+            s_custom_uri_handler_count);
+
+        if (err != ESP_OK) {
+            ESP_LOGE(WEB_TAG, "Failed to register custom URI handlers: %s",
+                     esp_err_to_name(err));
+            httpd_stop(s_server.handle);
+            s_server.handle = NULL;
+            return NULL;
+        }
+    }
+
+    esp_err_t err = httpd_register_uri_handler(s_server.handle, &default_uris_get);
+    if (err != ESP_OK) {
+        ESP_LOGE(WEB_TAG, "Failed to register default URI handler: %s",
+                 esp_err_to_name(err));
+        httpd_stop(s_server.handle);
+        s_server.handle = NULL;
+        return NULL;
+    }
 
     return s_server.handle;
 }
