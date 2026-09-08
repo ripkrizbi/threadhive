@@ -129,7 +129,9 @@ static void ot_br_init(void *ctx)
         },
     };
 
-    if (has_nvs_wifi_config) {
+    bool start_wifi_sta = false;
+
+    if (has_nvs_wifi_config && wifi_ssid[0] != '\0') {
         strncpy((char *)wifi_config.sta.ssid,
                 wifi_ssid,
                 sizeof(wifi_config.sta.ssid) - 1);
@@ -141,7 +143,9 @@ static void ot_br_init(void *ctx)
         ESP_LOGI(TAG,
                  "Starting Wi-Fi non-blocking using stored SSID: %s",
                  wifi_ssid);
-    } else {
+
+        start_wifi_sta = true;
+    } else if (CONFIG_EXAMPLE_WIFI_SSID[0] != '\0') {
         strncpy((char *)wifi_config.sta.ssid,
                 CONFIG_EXAMPLE_WIFI_SSID,
                 sizeof(wifi_config.sta.ssid) - 1);
@@ -153,9 +157,15 @@ static void ot_br_init(void *ctx)
         ESP_LOGI(TAG,
                  "Starting Wi-Fi non-blocking using configured SSID: %s",
                  CONFIG_EXAMPLE_WIFI_SSID);
+
+        start_wifi_sta = true;
+    } else {
+        ESP_LOGI(TAG, "No Wi-Fi STA configuration; STA connection skipped");
     }
 
-    ESP_ERROR_CHECK(example_wifi_sta_do_connect(wifi_config, false));
+    if (start_wifi_sta) {
+        ESP_ERROR_CHECK(example_wifi_sta_do_connect(wifi_config, false));
+    }
 #endif
 
     /*
