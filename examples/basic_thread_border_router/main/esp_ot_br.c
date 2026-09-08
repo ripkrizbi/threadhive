@@ -31,6 +31,7 @@
 #include "border_router_launch.h"
 #include "donglem_status.h"
 #include "donglem_network_config.h"
+#include "donglem_web.h"
 #include "esp_br_web.h"
 
 #define TAG "esp_ot_br"
@@ -101,12 +102,22 @@ void app_main(void)
 
     ESP_ERROR_CHECK(mdns_init());
 
-    uint8_t mac[6];
-    ESP_ERROR_CHECK(esp_read_mac(mac, ESP_MAC_BASE));
+    donglem_network_config_t network_config;
+    ESP_ERROR_CHECK(donglem_network_config_load(&network_config));
 
-    char hostname[32];
-    snprintf(hostname, sizeof(hostname),
-             "donglem-otbr-%02x%02x", mac[4], mac[5]);
+    char hostname[DONGLEM_HOSTNAME_MAX_LEN];
+
+    if (network_config.hostname[0] != '\0') {
+        snprintf(hostname, sizeof(hostname), "%s", network_config.hostname);
+        ESP_LOGI(TAG, "Using configured hostname: %s", hostname);
+    } else {
+        uint8_t mac[6];
+        ESP_ERROR_CHECK(esp_read_mac(mac, ESP_MAC_BASE));
+
+        snprintf(hostname, sizeof(hostname),
+                 "donglem-otbr-%02x%02x", mac[4], mac[5]);
+        ESP_LOGI(TAG, "Using generated hostname: %s", hostname);
+    }
 
     ESP_ERROR_CHECK(mdns_hostname_set(hostname));
     ESP_LOGI(TAG, "mDNS hostname: %s.local", hostname);
@@ -115,6 +126,7 @@ void app_main(void)
 #endif
 
 #if CONFIG_OPENTHREAD_BR_START_WEB
+    ESP_ERROR_CHECK(donglem_web_init());
     esp_br_web_start("/spiffs");
 #endif
 
