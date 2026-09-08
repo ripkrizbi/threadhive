@@ -30,6 +30,7 @@
 
 #include "border_router_launch.h"
 #include "donglem_status.h"
+#include "donglem_network_config.h"
 #include "esp_br_web.h"
 
 #define TAG "esp_ot_br"
@@ -87,6 +88,7 @@ void app_main(void)
     ESP_ERROR_CHECK(esp_vfs_eventfd_register(&eventfd_config));
 
     ESP_ERROR_CHECK(nvs_flash_init());
+    ESP_ERROR_CHECK(donglem_network_config_init());
     ESP_ERROR_CHECK(init_spiffs());
     ESP_ERROR_CHECK(esp_netif_init());
     ESP_ERROR_CHECK(esp_event_loop_create_default());
