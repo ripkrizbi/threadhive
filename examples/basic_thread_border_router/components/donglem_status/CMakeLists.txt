@@ -4,6 +4,7 @@ idf_component_register(
     REQUIRES
         donglem_led
         esp_event
+        esp_eth
         esp_netif
         openthread
         freertos

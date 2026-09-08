@@ -7,6 +7,7 @@
 
 #include "esp_check.h"
 #include "esp_event.h"
+#include "esp_eth.h"
 #include "esp_log.h"
 #include "esp_netif.h"
 #include "esp_openthread_types.h"
@@ -210,6 +211,30 @@ static void openthread_event_handler(void *arg,
     }
 }
 
+static void eth_event_handler(void *arg,
+                              esp_event_base_t event_base,
+                              int32_t event_id,
+                              void *event_data)
+{
+    (void)arg;
+    (void)event_base;
+    (void)event_data;
+
+    if (event_id != ETHERNET_EVENT_DISCONNECTED) {
+        return;
+    }
+
+    if (xSemaphoreTake(s_lock, portMAX_DELAY) != pdTRUE) {
+        return;
+    }
+
+    ESP_LOGI(TAG, "Ethernet physical link down");
+    s_state.eth_ip = false;
+
+    render_locked();
+    xSemaphoreGive(s_lock);
+}
+
 static void ip_event_handler(void *arg,
                              esp_event_base_t event_base,
                              int32_t event_id,
@@ -293,6 +318,19 @@ esp_err_t donglem_status_init(void)
     if (err != ESP_OK) {
         ESP_LOGE(TAG,
                  "Failed registering OpenThread handler: %s",
+                 esp_err_to_name(err));
+        return err;
+    }
+
+    err = esp_event_handler_register(
+        ETH_EVENT,
+        ETHERNET_EVENT_DISCONNECTED,
+        eth_event_handler,
+        NULL);
+
+    if (err != ESP_OK) {
+        ESP_LOGE(TAG,
+                 "Failed registering Ethernet handler: %s",
                  esp_err_to_name(err));
         return err;
     }

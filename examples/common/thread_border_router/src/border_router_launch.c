@@ -51,6 +51,8 @@
 #include "protocol_examples_common.h"
 #endif
 #include "ot_examples_common.h"
+#include "donglem_backbone.h"
+
 
 void tcp_cli_start(void);
 
@@ -97,130 +99,118 @@ static bool wifi_config_save_and_connect(const char *ssid, const char *password)
 }
 #endif
 
-static esp_netif_t *get_active_backbone_netif(void)
-{
-#if CONFIG_EXAMPLE_CONNECT_ETHERNET
-    esp_netif_t *eth = get_example_netif_from_desc(EXAMPLE_NETIF_DESC_ETH);
-    if (eth != NULL) {
-        esp_netif_ip_info_t ip;
-        if (esp_netif_get_ip_info(eth, &ip) == ESP_OK && ip.ip.addr != 0) {
-            ESP_LOGI(TAG, "Using Ethernet as OpenThread backbone");
-            return eth;
-        }
-    }
-#endif
-
-#if CONFIG_EXAMPLE_CONNECT_WIFI
-    esp_netif_t *wifi = get_example_netif_from_desc(EXAMPLE_NETIF_DESC_STA);
-    if (wifi != NULL) {
-        esp_netif_ip_info_t ip;
-        if (esp_netif_get_ip_info(wifi, &ip) == ESP_OK && ip.ip.addr != 0) {
-            ESP_LOGI(TAG, "Using Wi-Fi as OpenThread backbone");
-            return wifi;
-        }
-    }
-#endif
-
-    return NULL;
-}
-
 
 #if CONFIG_OPENTHREAD_BR_AUTO_START
 static void ot_br_init(void *ctx)
 {
-
 #if CONFIG_EXAMPLE_CONNECT_ETHERNET
-    ESP_LOGI(TAG, "B4: starting Ethernet backbone");
-    ESP_ERROR_CHECK(example_ethernet_connect());
-    ESP_LOGI(TAG, "B4: Ethernet connected");
-#elif CONFIG_EXAMPLE_CONNECT_WIFI
-    // Wi-Fi connection mode - two ways to get Wi-Fi parameters:
-    // 1. CONFIG_OPENTHREAD_BR_SOFTAP_SETUP: via SoftAP Web interface
-    // 2. CONFIG_EXAMPLE_WIFI_SSID: from Kconfig
+    ESP_LOGI(TAG, "Starting Ethernet non-blocking");
+    example_ethernet_start();
+#endif
+
+#if CONFIG_EXAMPLE_CONNECT_WIFI
     char wifi_ssid[32] = "";
     char wifi_password[64] = "";
     bool has_nvs_wifi_config = false;
 
-    // Check if Wi-Fi configuration exists in NVS
+    example_wifi_start();
+
     if (esp_ot_wifi_config_get_ssid(wifi_ssid) == ESP_OK) {
         esp_ot_wifi_config_get_password(wifi_password);
         has_nvs_wifi_config = true;
     }
 
-    if (has_nvs_wifi_config && esp_ot_wifi_connect(wifi_ssid, wifi_password) == ESP_OK) {
-        ESP_LOGI(TAG, "Connected to Wi-Fi: %s", wifi_ssid);
+    wifi_config_t wifi_config = {
+        .sta = {
+            .scan_method = EXAMPLE_WIFI_SCAN_METHOD,
+            .sort_method = EXAMPLE_WIFI_CONNECT_AP_SORT_METHOD,
+            .threshold.rssi = CONFIG_EXAMPLE_WIFI_SCAN_RSSI_THRESHOLD,
+            .threshold.authmode = EXAMPLE_WIFI_SCAN_AUTH_MODE_THRESHOLD,
+        },
+    };
+
+    if (has_nvs_wifi_config) {
+        strncpy((char *)wifi_config.sta.ssid,
+                wifi_ssid,
+                sizeof(wifi_config.sta.ssid) - 1);
+
+        strncpy((char *)wifi_config.sta.password,
+                wifi_password,
+                sizeof(wifi_config.sta.password) - 1);
+
+        ESP_LOGI(TAG,
+                 "Starting Wi-Fi non-blocking using stored SSID: %s",
+                 wifi_ssid);
     } else {
-#if CONFIG_OPENTHREAD_BR_SOFTAP_SETUP
-        esp_br_wifi_config_start();
+        strncpy((char *)wifi_config.sta.ssid,
+                CONFIG_EXAMPLE_WIFI_SSID,
+                sizeof(wifi_config.sta.ssid) - 1);
 
-        esp_br_wifi_config_get_configured_wifi(
-            wifi_ssid,
-            sizeof(wifi_ssid),
-            wifi_password,
-            sizeof(wifi_password),
-            0);
+        strncpy((char *)wifi_config.sta.password,
+                CONFIG_EXAMPLE_WIFI_PASSWORD,
+                sizeof(wifi_config.sta.password) - 1);
 
-        esp_br_wifi_config_stop();
-#else
-        strncpy(wifi_ssid, CONFIG_EXAMPLE_WIFI_SSID, sizeof(wifi_ssid) - 1);
-        wifi_ssid[sizeof(wifi_ssid) - 1] = '\0';
-
-        strncpy(wifi_password, CONFIG_EXAMPLE_WIFI_PASSWORD, sizeof(wifi_password) - 1);
-        wifi_password[sizeof(wifi_password) - 1] = '\0';
-#endif
-
-        if (!wifi_config_save_and_connect(wifi_ssid, wifi_password)) {
-            ESP_LOGE(TAG, "Failed to connect to Wi-Fi: %s", wifi_ssid);
-            ESP_LOGE(TAG, "Rebooting ... to try again");
-            esp_restart();
-        }
+        ESP_LOGI(TAG,
+                 "Starting Wi-Fi non-blocking using configured SSID: %s",
+                 CONFIG_EXAMPLE_WIFI_SSID);
     }
+
+    ESP_ERROR_CHECK(example_wifi_sta_do_connect(wifi_config, false));
 #endif
 
+    /*
+     * Start Thread independently of infrastructure availability.
+     * donglem_backbone will initialise/deinitialise border-routing
+     * services whenever a usable backbone appears.
+     */
     esp_openthread_lock_acquire(portMAX_DELAY);
 
-    esp_netif_t *backbone_netif = get_active_backbone_netif();
-
-    if (backbone_netif == NULL) {
-        ESP_LOGE(TAG, "No active backbone network interface");
-        esp_openthread_lock_release();
-        vTaskDelete(NULL);
-        return;
-    }
-
-    esp_openthread_set_backbone_netif(backbone_netif);
-    ESP_ERROR_CHECK(esp_openthread_border_router_init());
-
-
-#if CONFIG_EXAMPLE_CONNECT_WIFI
-    esp_ot_wifi_border_router_init_flag_set(true);
-#endif
-
     otOperationalDatasetTlvs dataset;
-    otError error = otDatasetGetActiveTlvs(esp_openthread_get_instance(), &dataset);
+    otError error =
+        otDatasetGetActiveTlvs(esp_openthread_get_instance(), &dataset);
+
     if (error != OT_ERROR_NONE) {
-        // No existing dataset, create a random one
         otOperationalDataset new_dataset;
-        error = otDatasetCreateNewNetwork(esp_openthread_get_instance(), &new_dataset);
+
+        error = otDatasetCreateNewNetwork(
+            esp_openthread_get_instance(),
+            &new_dataset);
+
         assert(error == OT_ERROR_NONE);
 
-        // Set network name to ESP-BR-<MAC address>
         uint8_t mac[6];
+
         if (esp_read_mac(mac, ESP_MAC_BASE) == ESP_OK) {
             char network_name[OT_NETWORK_NAME_MAX_SIZE + 1];
-            snprintf(network_name, sizeof(network_name), "ESP-BR-%02X%02X", mac[4], mac[5]);
-            memcpy(new_dataset.mNetworkName.m8, network_name, strlen(network_name) + 1);
+
+            snprintf(network_name,
+                     sizeof(network_name),
+                     "ESP-BR-%02X%02X",
+                     mac[4],
+                     mac[5]);
+
+            memcpy(new_dataset.mNetworkName.m8,
+                   network_name,
+                   strlen(network_name) + 1);
+
             new_dataset.mComponents.mIsNetworkNamePresent = true;
         }
+
         otDatasetConvertToTlvs(&new_dataset, &dataset);
+
         ESP_LOGI(TAG, "Created new random Thread dataset");
     }
+
     ESP_ERROR_CHECK(esp_openthread_auto_start(&dataset));
+
     esp_openthread_lock_release();
+
+    ESP_ERROR_CHECK(donglem_backbone_init());
 
     vTaskDelete(NULL);
 }
 #endif // CONFIG_OPENTHREAD_BR_AUTO_START
+
 
 void launch_openthread_border_router(const esp_openthread_config_t *config,
                                      const esp_rcp_update_config_t *update_config)
