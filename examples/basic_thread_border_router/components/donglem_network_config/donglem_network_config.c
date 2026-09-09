@@ -4,6 +4,7 @@
 
 #include "esp_check.h"
 #include "esp_log.h"
+#include "esp_mac.h"
 #include "nvs.h"
 
 #define NVS_NAMESPACE "donglem_net"
@@ -211,6 +212,39 @@ esp_err_t donglem_network_config_reset(void)
     ESP_RETURN_ON_ERROR(nvs_commit(s_nvs),
                         TAG,
                         "Failed committing network configuration reset");
+
+    return ESP_OK;
+}
+
+
+esp_err_t donglem_network_config_get_effective_hostname(
+    char *hostname,
+    size_t hostname_len)
+{
+    if (hostname == NULL || hostname_len == 0) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    donglem_network_config_t config;
+    esp_err_t err = donglem_network_config_load(&config);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    if (config.hostname[0] != '\0') {
+        strlcpy(hostname, config.hostname, hostname_len);
+        return ESP_OK;
+    }
+
+    uint8_t mac[6];
+    err = esp_read_mac(mac, ESP_MAC_BASE);
+    if (err != ESP_OK) {
+        return err;
+    }
+
+    snprintf(hostname, hostname_len,
+             "donglem-otbr-%02x%02x",
+             mac[4], mac[5]);
 
     return ESP_OK;
 }

@@ -3,7 +3,11 @@ idf_component_register(
     INCLUDE_DIRS "include"
     REQUIRES
         esp_http_server
+        esp_netif
         esp_ot_br_server
         json
+        openthread
         donglem_network_config
+        donglem_backbone
+        espressif__esp_ot_cli_extension
 )

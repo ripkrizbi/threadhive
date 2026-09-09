@@ -48,6 +48,10 @@ esp_err_t donglem_network_config_save(const donglem_network_config_t *config);
 
 esp_err_t donglem_network_config_reset(void);
 
+esp_err_t donglem_network_config_get_effective_hostname(
+    char *hostname,
+    size_t hostname_len);
+
 #ifdef __cplusplus
 }
 #endif

@@ -1,7 +1,9 @@
 #include "donglem_backbone.h"
+#include "donglem_network_config.h"
 
 #include <stdbool.h>
 
+#include "esp_check.h"
 #include "esp_event.h"
 #include "esp_eth.h"
 #include "esp_log.h"
@@ -24,6 +26,72 @@
 #endif
 
 static const char *TAG = "donglem_backbone";
+
+#if CONFIG_EXAMPLE_CONNECT_ETHERNET
+esp_err_t example_ethernet_pre_start(esp_netif_t *netif)
+{
+    donglem_network_config_t config;
+
+    ESP_RETURN_ON_ERROR(
+        donglem_network_config_load(&config),
+        TAG,
+        "Failed to load Ethernet configuration");
+
+    if (config.eth_dhcp) {
+        ESP_LOGI(TAG, "Ethernet IPv4 configuration: DHCP");
+        return ESP_OK;
+    }
+
+    esp_netif_ip_info_t ip_info = {0};
+
+    if (esp_netif_str_to_ip4(config.eth_ip, &ip_info.ip) != ESP_OK ||
+        esp_netif_str_to_ip4(config.eth_netmask, &ip_info.netmask) != ESP_OK ||
+        esp_netif_str_to_ip4(config.eth_gateway, &ip_info.gw) != ESP_OK) {
+        ESP_LOGE(TAG, "Invalid static Ethernet IPv4 configuration");
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    esp_err_t err = esp_netif_dhcpc_stop(netif);
+    if (err != ESP_OK && err != ESP_ERR_ESP_NETIF_DHCP_ALREADY_STOPPED) {
+        ESP_LOGE(TAG, "Failed to stop Ethernet DHCP client: %s",
+                 esp_err_to_name(err));
+        return err;
+    }
+
+    ESP_RETURN_ON_ERROR(
+        esp_netif_set_ip_info(netif, &ip_info),
+        TAG,
+        "Failed to set static Ethernet IPv4 configuration");
+
+    if (config.eth_dns[0] != '\0') {
+        esp_netif_dns_info_t dns = {0};
+
+        if (esp_netif_str_to_ip4(config.eth_dns,
+                                 &dns.ip.u_addr.ip4) != ESP_OK) {
+            ESP_LOGE(TAG, "Invalid static Ethernet DNS address");
+            return ESP_ERR_INVALID_ARG;
+        }
+
+        dns.ip.type = ESP_IPADDR_TYPE_V4;
+
+        ESP_RETURN_ON_ERROR(
+            esp_netif_set_dns_info(netif,
+                                   ESP_NETIF_DNS_MAIN,
+                                   &dns),
+            TAG,
+            "Failed to set Ethernet DNS");
+    }
+
+    ESP_LOGI(TAG,
+             "Ethernet IPv4 configuration: static %s/%s gw %s",
+             config.eth_ip,
+             config.eth_netmask,
+             config.eth_gateway);
+
+    return ESP_OK;
+}
+#endif
+
 
 static TaskHandle_t s_task = NULL;
 static esp_netif_t *s_active = NULL;
@@ -67,6 +135,90 @@ static esp_netif_t *preferred_backbone(void)
 #endif
 
     return NULL;
+}
+
+const char *donglem_backbone_type_name(
+    donglem_backbone_type_t type)
+{
+    switch (type) {
+        case DONGLEM_BACKBONE_ETHERNET:
+            return "ethernet";
+
+        case DONGLEM_BACKBONE_WIFI:
+            return "wifi";
+
+        case DONGLEM_BACKBONE_NONE:
+        default:
+            return "none";
+    }
+}
+
+esp_err_t donglem_backbone_get_status(
+    donglem_backbone_status_t *status)
+{
+    if (status == NULL) {
+        return ESP_ERR_INVALID_ARG;
+    }
+
+    *status = (donglem_backbone_status_t){0};
+
+#if CONFIG_EXAMPLE_CONNECT_ETHERNET
+    esp_netif_t *eth =
+        get_example_netif_from_desc(EXAMPLE_NETIF_DESC_ETH);
+
+    status->ethernet_link = s_eth_link_up;
+
+    if (eth != NULL) {
+        esp_netif_ip_info_t ip_info = {0};
+
+        if (esp_netif_get_ip_info(eth, &ip_info) == ESP_OK &&
+            ip_info.ip.addr != 0) {
+            status->ethernet_has_ip = true;
+
+            esp_ip4addr_ntoa(&ip_info.ip,
+                             status->ethernet_ip,
+                             sizeof(status->ethernet_ip));
+
+            esp_ip4addr_ntoa(&ip_info.netmask,
+                             status->ethernet_netmask,
+                             sizeof(status->ethernet_netmask));
+
+            esp_ip4addr_ntoa(&ip_info.gw,
+                             status->ethernet_gateway,
+                             sizeof(status->ethernet_gateway));
+        }
+
+        esp_netif_dns_info_t dns = {0};
+
+        if (esp_netif_get_dns_info(
+                eth,
+                ESP_NETIF_DNS_MAIN,
+                &dns) == ESP_OK &&
+            dns.ip.type == ESP_IPADDR_TYPE_V4 &&
+            dns.ip.u_addr.ip4.addr != 0) {
+            esp_ip4addr_ntoa(&dns.ip.u_addr.ip4,
+                             status->ethernet_dns,
+                             sizeof(status->ethernet_dns));
+        }
+    }
+
+    if (s_active == eth) {
+        status->active = DONGLEM_BACKBONE_ETHERNET;
+    }
+#endif
+
+#if CONFIG_EXAMPLE_CONNECT_WIFI
+    esp_netif_t *wifi =
+        get_example_netif_from_desc(EXAMPLE_NETIF_DESC_STA);
+
+    status->wifi_has_ip = netif_has_ipv4(wifi);
+
+    if (s_active == wifi) {
+        status->active = DONGLEM_BACKBONE_WIFI;
+    }
+#endif
+
+    return ESP_OK;
 }
 
 static const char *backbone_name(esp_netif_t *netif)

@@ -6,6 +6,7 @@ idf_component_register(
         esp_eth
         esp_netif
         esp_wifi
+        donglem_network_config
         openthread
         protocol_examples_common
     PRIV_REQUIRES

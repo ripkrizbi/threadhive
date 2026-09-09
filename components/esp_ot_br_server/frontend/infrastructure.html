@@ -1,0 +1,329 @@
+<!--
+  SPDX-License-Identifier: Apache-2.0
+-->
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <title>Thread Border Router - Infrastructure</title>
+    <link rel="stylesheet" href="/static/style.css">
+    <link rel="icon" href="/favicon.ico">
+</head>
+<body>
+<nav class="nav" id="nav"></nav>
+
+<div class="container">
+    <h1 class="page-title">Infrastructure</h1>
+    <p class="page-desc">Configure device identity and IP backbone connectivity</p>
+
+    <div class="card section">
+        <div class="card-header">Device</div>
+
+        <div class="form-group">
+            <label class="form-label" for="hostname">Hostname</label>
+            <input class="form-input" id="hostname" type="text"
+                   maxlength="31" placeholder="donglem-otbr-xxxx">
+            <div class="form-hint">
+                mDNS name used to identify this border router. Changes take effect after reboot.
+            </div>
+        </div>
+
+        <button type="button" class="btn btn-primary" onclick="saveHostname()">
+            Save Hostname
+        </button>
+    </div>
+
+    <div class="card section">
+        <div class="card-header">Ethernet</div>
+
+        <div style="margin-bottom:20px">
+            <div class="form-label">Current Status</div>
+
+            <div class="info-row">
+                <span class="info-label">Link</span>
+                <span class="info-value" id="ethStatusLink">—</span>
+            </div>
+
+            <div class="info-row">
+                <span class="info-label">IPv4 Address</span>
+                <span class="info-value" id="ethStatusIp">—</span>
+            </div>
+
+            <div class="info-row">
+                <span class="info-label">Netmask</span>
+                <span class="info-value" id="ethStatusNetmask">—</span>
+            </div>
+
+            <div class="info-row">
+                <span class="info-label">Gateway</span>
+                <span class="info-value" id="ethStatusGateway">—</span>
+            </div>
+
+            <div class="info-row">
+                <span class="info-label">DNS</span>
+                <span class="info-value" id="ethStatusDns">—</span>
+            </div>
+
+            <div class="info-row">
+                <span class="info-label">Backbone</span>
+                <span class="info-value" id="ethStatusBackbone">—</span>
+            </div>
+        </div>
+
+        <div class="form-group">
+            <label class="form-label">Configuration</label>
+            <div class="form-hint" style="margin-bottom:10px">
+                Select DHCP or configure the stored static IPv4 profile.
+            </div>
+
+            <label>
+                <input type="radio" name="ethMode" value="dhcp"
+                       onchange="updateEthernetFields()"> DHCP
+            </label>
+            &nbsp;&nbsp;
+            <label>
+                <input type="radio" name="ethMode" value="static"
+                       onchange="updateEthernetFields()"> Static
+            </label>
+        </div>
+
+        <div id="ethStaticFields">
+            <div class="form-row">
+                <div class="form-group">
+                    <label class="form-label" for="ethIp">IPv4 Address</label>
+                    <input class="form-input" id="ethIp" type="text"
+                           placeholder="192.168.1.222">
+                </div>
+
+                <div class="form-group">
+                    <label class="form-label" for="ethMask">Netmask</label>
+                    <input class="form-input" id="ethMask" type="text"
+                           placeholder="255.255.255.0">
+                </div>
+            </div>
+
+            <div class="form-row">
+                <div class="form-group">
+                    <label class="form-label" for="ethGateway">Gateway</label>
+                    <input class="form-input" id="ethGateway" type="text"
+                           placeholder="192.168.1.1">
+                </div>
+
+                <div class="form-group">
+                    <label class="form-label" for="ethDns">DNS Server</label>
+                    <input class="form-input" id="ethDns" type="text"
+                           placeholder="192.168.1.10">
+                </div>
+            </div>
+        </div>
+
+        <div class="form-hint" style="margin-bottom:14px">
+            Ethernet configuration changes take effect after reboot.
+        </div>
+
+        <button type="button" class="btn btn-primary" onclick="saveEthernet()">
+            Save Ethernet
+        </button>
+    </div>
+
+    <div class="card section">
+        <div class="card-header">Wi-Fi Client</div>
+
+        <div class="form-group">
+            <label class="form-label" for="wifiSsid">Network Name (SSID)</label>
+            <input class="form-input" id="wifiSsid" type="text"
+                   maxlength="32" autocomplete="off">
+        </div>
+
+        <div class="form-group">
+            <label class="form-label" for="wifiPassword">Password</label>
+            <input class="form-input" id="wifiPassword" type="password"
+                   maxlength="64" autocomplete="new-password"
+                   placeholder="Leave blank to keep existing password">
+            <div class="form-hint">
+                The stored password is never returned by the device.
+            </div>
+        </div>
+
+        <button type="button" class="btn btn-primary" onclick="saveWifi()">
+            Save Wi-Fi
+        </button>
+    </div>
+
+    <div class="card section">
+        <div class="card-header">Wi-Fi Access Point</div>
+
+        <p style="font-size:13px;color:var(--text-muted);margin-bottom:14px">
+            Ethernet-backed access point support is reserved for the next firmware increment.
+        </p>
+
+        <div class="form-row">
+            <div class="form-group">
+                <label class="form-label">SSID</label>
+                <input class="form-input" id="apSsid" type="text" disabled>
+            </div>
+
+            <div class="form-group">
+                <label class="form-label">Channel</label>
+                <input class="form-input" id="apChannel" type="number" disabled>
+            </div>
+        </div>
+
+        <div class="form-row">
+            <div class="form-group">
+                <label class="form-label">Maximum Clients</label>
+                <input class="form-input" id="apMaxClients" type="number" disabled>
+            </div>
+
+            <div class="form-group">
+                <label class="form-label">Options</label>
+                <div>
+                    <label><input id="apHidden" type="checkbox" disabled> Hidden SSID</label>
+                    &nbsp;&nbsp;
+                    <label><input id="apIsolation" type="checkbox" disabled> Client isolation</label>
+                </div>
+            </div>
+        </div>
+    </div>
+</div>
+
+<div class="footer">SONOFF Dongle-M Thread Border Router</div>
+
+<script src="/static/api.js"></script>
+<script>
+function loadInfrastructure() {
+    apiGet('/infrastructure').then(function(data) {
+        document.getElementById('hostname').value = data.hostname || '';
+
+        var eth = data.ethernet || {};
+        var ethStatus = eth.status || {};
+
+        document.getElementById('ethStatusLink').textContent =
+            ethStatus.link ? 'Connected' : 'Disconnected';
+
+        document.getElementById('ethStatusIp').textContent =
+            ethStatus.hasIp && ethStatus.ip ? ethStatus.ip : '—';
+
+        document.getElementById('ethStatusNetmask').textContent =
+            ethStatus.hasIp && ethStatus.netmask ? ethStatus.netmask : '—';
+
+        document.getElementById('ethStatusGateway').textContent =
+            ethStatus.hasIp && ethStatus.gateway ? ethStatus.gateway : '—';
+
+        document.getElementById('ethStatusDns').textContent =
+            ethStatus.dns || '—';
+
+        document.getElementById('ethStatusBackbone').textContent =
+            ethStatus.active ? 'Active' : 'Standby';
+
+        var mode = eth.dhcp ? 'dhcp' : 'static';
+        var radios = document.querySelectorAll('input[name="ethMode"]');
+
+        for (var i = 0; i < radios.length; i++) {
+            radios[i].checked = radios[i].value === mode;
+        }
+
+        document.getElementById('ethIp').value = eth.ip || '';
+        document.getElementById('ethMask').value = eth.netmask || '';
+        document.getElementById('ethGateway').value = eth.gateway || '';
+        document.getElementById('ethDns').value = eth.dns || '';
+
+        var wifi = data.wifi || {};
+        document.getElementById('wifiSsid').value = wifi.ssid || '';
+
+        var ap = data.ap || {};
+        document.getElementById('apSsid').value = ap.ssid || '';
+        document.getElementById('apChannel').value = ap.channel || 1;
+        document.getElementById('apMaxClients').value = ap.maxClients || 4;
+        document.getElementById('apHidden').checked = !!ap.hidden;
+        document.getElementById('apIsolation').checked = !!ap.isolation;
+
+        updateEthernetFields();
+    }).catch(function() {
+        showToast('Failed to load infrastructure configuration', 'error');
+    });
+}
+
+function updateEthernetFields() {
+    var selected = document.querySelector('input[name="ethMode"]:checked');
+    var dhcp = !selected || selected.value === 'dhcp';
+    var fields = document.querySelectorAll(
+        '#ethStaticFields input'
+    );
+
+    for (var i = 0; i < fields.length; i++) {
+        fields[i].disabled = dhcp;
+    }
+}
+
+function saveHostname() {
+    var hostname = document.getElementById('hostname').value.trim();
+
+    apiPost('/infrastructure/hostname', {
+        hostname: hostname
+    }).then(function(data) {
+        if (data.saved) {
+            showToast('Hostname saved — reboot required', 'success');
+        } else {
+            showToast(data.message || 'Failed to save hostname', 'error');
+        }
+    }).catch(function() {
+        showToast('Failed to save hostname', 'error');
+    });
+}
+
+function saveEthernet() {
+    var selected = document.querySelector('input[name="ethMode"]:checked');
+    var dhcp = !selected || selected.value === 'dhcp';
+
+    var payload = {
+        dhcp: dhcp
+    };
+
+    if (!dhcp) {
+        payload.ip = document.getElementById('ethIp').value.trim();
+        payload.netmask = document.getElementById('ethMask').value.trim();
+        payload.gateway = document.getElementById('ethGateway').value.trim();
+        payload.dns = document.getElementById('ethDns').value.trim();
+    }
+
+    apiPost('/infrastructure/ethernet', payload).then(function(data) {
+        if (data.saved) {
+            showToast('Ethernet configuration saved — reboot required', 'success');
+        } else {
+            showToast(data.message || 'Failed to save Ethernet configuration', 'error');
+        }
+    }).catch(function() {
+        showToast('Failed to save Ethernet configuration', 'error');
+    });
+}
+
+function saveWifi() {
+    var ssid = document.getElementById('wifiSsid').value.trim();
+    var password = document.getElementById('wifiPassword').value;
+
+    if (!ssid) {
+        showToast('Wi-Fi SSID is required', 'error');
+        return;
+    }
+
+    apiPost('/infrastructure/wifi', {
+        ssid: ssid,
+        password: password
+    }).then(function(data) {
+        if (data.saved) {
+            document.getElementById('wifiPassword').value = '';
+            showToast('Wi-Fi configuration saved — reboot required', 'success');
+        } else {
+            showToast(data.message || 'Failed to save Wi-Fi configuration', 'error');
+        }
+    }).catch(function() {
+        showToast('Failed to save Wi-Fi configuration', 'error');
+    });
+}
+
+loadInfrastructure();
+</script>
+</body>
+</html>

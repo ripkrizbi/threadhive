@@ -135,6 +135,7 @@ var pages = [
     label : 'Management',
     children : [
       {href : '/network.html', label : 'Network'},
+      {href : '/infrastructure.html', label : 'Infrastructure'},
       {href : '/commission.html', label : 'Commissioner'},
       {href : '/addresses.html', label : 'Addresses'},
       {href : '/tools.html', label : 'Tools'}
