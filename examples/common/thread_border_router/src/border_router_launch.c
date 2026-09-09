@@ -52,6 +52,7 @@
 #endif
 #include "ot_examples_common.h"
 #include "donglem_backbone.h"
+#include "donglem_wifi.h"
 
 
 void tcp_cli_start(void);
@@ -115,6 +116,8 @@ static void ot_br_init(void *ctx)
 
     example_wifi_start();
 
+    ESP_ERROR_CHECK(donglem_wifi_start_ap());
+
     if (esp_ot_wifi_config_get_ssid(wifi_ssid) == ESP_OK) {
         esp_ot_wifi_config_get_password(wifi_password);
         has_nvs_wifi_config = true;
@@ -131,7 +134,9 @@ static void ot_br_init(void *ctx)
 
     bool start_wifi_sta = false;
 
-    if (has_nvs_wifi_config && wifi_ssid[0] != '\0') {
+    if (!donglem_wifi_sta_enabled()) {
+        ESP_LOGI(TAG, "Wi-Fi STA disabled by infrastructure configuration");
+    } else if (has_nvs_wifi_config && wifi_ssid[0] != '\0') {
         strncpy((char *)wifi_config.sta.ssid,
                 wifi_ssid,
                 sizeof(wifi_config.sta.ssid) - 1);

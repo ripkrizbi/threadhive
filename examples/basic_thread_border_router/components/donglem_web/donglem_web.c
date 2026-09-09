@@ -460,6 +460,185 @@ static esp_err_t wifi_post_handler(httpd_req_t *req)
     return err;
 }
 
+
+static esp_err_t ap_post_handler(httpd_req_t *req)
+{
+    char body[384];
+
+    if (req->content_len <= 0 || req->content_len >= sizeof(body)) {
+        httpd_resp_send_err(req,
+                            HTTPD_400_BAD_REQUEST,
+                            "Invalid request body");
+        return ESP_FAIL;
+    }
+
+    int received = httpd_req_recv(req, body, req->content_len);
+    if (received <= 0) {
+        httpd_resp_send_err(req,
+                            HTTPD_400_BAD_REQUEST,
+                            "Failed to read request body");
+        return ESP_FAIL;
+    }
+
+    body[received] = '\0';
+
+    cJSON *root = cJSON_Parse(body);
+    if (root == NULL) {
+        httpd_resp_send_err(req,
+                            HTTPD_400_BAD_REQUEST,
+                            "Invalid JSON");
+        return ESP_FAIL;
+    }
+
+    cJSON *mode = cJSON_GetObjectItemCaseSensitive(root, "mode");
+    cJSON *ssid = cJSON_GetObjectItemCaseSensitive(root, "ssid");
+    cJSON *password = cJSON_GetObjectItemCaseSensitive(root, "password");
+    cJSON *channel = cJSON_GetObjectItemCaseSensitive(root, "channel");
+    cJSON *hidden = cJSON_GetObjectItemCaseSensitive(root, "hidden");
+    cJSON *isolation = cJSON_GetObjectItemCaseSensitive(root, "isolation");
+    cJSON *max_clients = cJSON_GetObjectItemCaseSensitive(root, "maxClients");
+
+    if (!cJSON_IsNumber(mode) ||
+        mode->valueint < DONGLEM_WIFI_MODE_OFF ||
+        mode->valueint > DONGLEM_WIFI_MODE_STA_AP) {
+        cJSON_Delete(root);
+        httpd_resp_send_err(req,
+                            HTTPD_400_BAD_REQUEST,
+                            "Invalid Wi-Fi mode");
+        return ESP_FAIL;
+    }
+
+    bool ap_enabled =
+        mode->valueint == DONGLEM_WIFI_MODE_AP ||
+        mode->valueint == DONGLEM_WIFI_MODE_STA_AP;
+
+    if (ap_enabled &&
+        (!cJSON_IsString(ssid) ||
+         ssid->valuestring == NULL ||
+         ssid->valuestring[0] == '\0' ||
+         strlen(ssid->valuestring) > 32)) {
+        cJSON_Delete(root);
+        httpd_resp_send_err(req,
+                            HTTPD_400_BAD_REQUEST,
+                            "AP SSID must contain 1-32 characters");
+        return ESP_FAIL;
+    }
+
+    if (password != NULL && !cJSON_IsString(password)) {
+        cJSON_Delete(root);
+        httpd_resp_send_err(req,
+                            HTTPD_400_BAD_REQUEST,
+                            "password must be a string");
+        return ESP_FAIL;
+    }
+
+    if (cJSON_IsString(password) &&
+        password->valuestring != NULL &&
+        strlen(password->valuestring) > 64) {
+        cJSON_Delete(root);
+        httpd_resp_send_err(req,
+                            HTTPD_400_BAD_REQUEST,
+                            "password too long");
+        return ESP_FAIL;
+    }
+
+    /*
+     * An AP password may either be omitted/blank (retain the stored password)
+     * or contain a WPA2 PSK of at least 8 characters.
+     *
+     * An open AP can be added later as an explicit security choice rather
+     * than overloading a blank password with two meanings.
+     */
+    if (cJSON_IsString(password) &&
+        password->valuestring != NULL &&
+        password->valuestring[0] != '\0' &&
+        strlen(password->valuestring) < 8) {
+        cJSON_Delete(root);
+        httpd_resp_send_err(req,
+                            HTTPD_400_BAD_REQUEST,
+                            "AP password must contain at least 8 characters");
+        return ESP_FAIL;
+    }
+
+    if (!cJSON_IsNumber(channel) ||
+        channel->valueint < 1 ||
+        channel->valueint > 13) {
+        cJSON_Delete(root);
+        httpd_resp_send_err(req,
+                            HTTPD_400_BAD_REQUEST,
+                            "AP channel must be between 1 and 13");
+        return ESP_FAIL;
+    }
+
+    if (!cJSON_IsBool(hidden) ||
+        !cJSON_IsBool(isolation) ||
+        !cJSON_IsNumber(max_clients) ||
+        max_clients->valueint < 1 ||
+        max_clients->valueint > 10) {
+        cJSON_Delete(root);
+        httpd_resp_send_err(req,
+                            HTTPD_400_BAD_REQUEST,
+                            "Invalid AP options");
+        return ESP_FAIL;
+    }
+
+    donglem_network_config_t config;
+    esp_err_t err = donglem_network_config_load(&config);
+    if (err != ESP_OK) {
+        cJSON_Delete(root);
+        return err;
+    }
+
+    config.wifi_mode = (donglem_wifi_mode_t)mode->valueint;
+
+    if (cJSON_IsString(ssid) && ssid->valuestring != NULL) {
+        strlcpy(config.ap_ssid,
+                ssid->valuestring,
+                sizeof(config.ap_ssid));
+    }
+
+    /*
+     * As with STA credentials, blank means retain the stored password.
+     * The password is deliberately never returned by GET /infrastructure.
+     */
+    if (cJSON_IsString(password) &&
+        password->valuestring != NULL &&
+        password->valuestring[0] != '\0') {
+        strlcpy(config.ap_password,
+                password->valuestring,
+                sizeof(config.ap_password));
+    }
+
+    config.ap_channel = channel->valueint;
+    config.ap_hidden = cJSON_IsTrue(hidden);
+    config.ap_isolation = cJSON_IsTrue(isolation);
+    config.ap_max_clients = max_clients->valueint;
+
+    err = donglem_network_config_save(&config);
+    cJSON_Delete(root);
+
+    if (err != ESP_OK) {
+        httpd_resp_send_err(req,
+                            HTTPD_500_INTERNAL_SERVER_ERROR,
+                            "Failed to save AP configuration");
+        return err;
+    }
+
+    cJSON *response = cJSON_CreateObject();
+    if (response == NULL) {
+        return ESP_ERR_NO_MEM;
+    }
+
+    cJSON_AddBoolToObject(response, "saved", true);
+    cJSON_AddBoolToObject(response, "rebootRequired", true);
+
+    err = send_json(req, response);
+    cJSON_Delete(response);
+
+    return err;
+}
+
+
 static const httpd_uri_t s_handlers[] = {
     {
         .uri = "/infrastructure",
@@ -483,6 +662,12 @@ static const httpd_uri_t s_handlers[] = {
         .uri = "/infrastructure/ethernet",
         .method = HTTP_POST,
         .handler = ethernet_post_handler,
+        .user_ctx = NULL,
+    },
+    {
+        .uri = "/infrastructure/ap",
+        .method = HTTP_POST,
+        .handler = ap_post_handler,
         .user_ctx = NULL,
     },
 };

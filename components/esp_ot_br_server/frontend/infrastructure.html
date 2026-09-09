@@ -155,36 +155,77 @@
         <div class="card-header">Wi-Fi Access Point</div>
 
         <p style="font-size:13px;color:var(--text-muted);margin-bottom:14px">
-            Ethernet-backed access point support is reserved for the next firmware increment.
+            Configure the local 2.4 GHz access point. The SSID and password may
+            match your existing Wi-Fi network for client roaming.
         </p>
 
-        <div class="form-row">
-            <div class="form-group">
-                <label class="form-label">SSID</label>
-                <input class="form-input" id="apSsid" type="text" disabled>
-            </div>
-
-            <div class="form-group">
-                <label class="form-label">Channel</label>
-                <input class="form-input" id="apChannel" type="number" disabled>
-            </div>
+        <div class="form-group">
+            <label class="form-label" for="wifiMode">Wi-Fi Mode</label>
+            <select class="form-input" id="wifiMode" onchange="updateApFields()">
+                <option value="0">Off</option>
+                <option value="1">Client only</option>
+                <option value="2">Access point only</option>
+                <option value="3">Client + access point</option>
+            </select>
         </div>
 
-        <div class="form-row">
-            <div class="form-group">
-                <label class="form-label">Maximum Clients</label>
-                <input class="form-input" id="apMaxClients" type="number" disabled>
+        <div id="apFields">
+            <div class="form-row">
+                <div class="form-group">
+                    <label class="form-label" for="apSsid">SSID</label>
+                    <input class="form-input" id="apSsid" type="text"
+                           maxlength="32" autocomplete="off">
+                </div>
+
+                <div class="form-group">
+                    <label class="form-label" for="apPassword">Password</label>
+                    <input class="form-input" id="apPassword" type="password"
+                           maxlength="64" autocomplete="new-password"
+                           placeholder="Leave blank to keep existing password">
+                    <div class="form-hint">
+                        Minimum 8 characters. Stored password is never returned.
+                    </div>
+                </div>
+            </div>
+
+            <div class="form-row">
+                <div class="form-group">
+                    <label class="form-label" for="apChannel">Channel</label>
+                    <input class="form-input" id="apChannel"
+                           type="number" min="1" max="13">
+                    <div class="form-hint">
+                        Channel 1 or 6 is recommended while Thread uses channel 25.
+                    </div>
+                </div>
+
+                <div class="form-group">
+                    <label class="form-label" for="apMaxClients">Maximum Clients</label>
+                    <input class="form-input" id="apMaxClients"
+                           type="number" min="1" max="10">
+                </div>
             </div>
 
             <div class="form-group">
                 <label class="form-label">Options</label>
                 <div>
-                    <label><input id="apHidden" type="checkbox" disabled> Hidden SSID</label>
+                    <label>
+                        <input id="apHidden" type="checkbox"> Hidden SSID
+                    </label>
                     &nbsp;&nbsp;
-                    <label><input id="apIsolation" type="checkbox" disabled> Client isolation</label>
+                    <label title="Stored for future bridge/routed networking support">
+                        <input id="apIsolation" type="checkbox"> Client isolation
+                    </label>
                 </div>
             </div>
         </div>
+
+        <div class="form-hint" style="margin-bottom:14px">
+            Changes take effect after reboot.
+        </div>
+
+        <button type="button" class="btn btn-primary" onclick="saveAp()">
+            Save Access Point
+        </button>
     </div>
 </div>
 
@@ -233,6 +274,10 @@ function loadInfrastructure() {
         document.getElementById('wifiSsid').value = wifi.ssid || '';
 
         var ap = data.ap || {};
+
+        document.getElementById('wifiMode').value =
+            String(typeof wifi.mode === 'number' ? wifi.mode : 1);
+
         document.getElementById('apSsid').value = ap.ssid || '';
         document.getElementById('apChannel').value = ap.channel || 1;
         document.getElementById('apMaxClients').value = ap.maxClients || 4;
@@ -240,6 +285,7 @@ function loadInfrastructure() {
         document.getElementById('apIsolation').checked = !!ap.isolation;
 
         updateEthernetFields();
+        updateApFields();
     }).catch(function() {
         showToast('Failed to load infrastructure configuration', 'error');
     });
@@ -322,6 +368,74 @@ function saveWifi() {
         showToast('Failed to save Wi-Fi configuration', 'error');
     });
 }
+
+
+function updateApFields() {
+    var mode = parseInt(document.getElementById('wifiMode').value, 10);
+    var enabled = mode === 2 || mode === 3;
+    var fields = document.querySelectorAll('#apFields input');
+
+    for (var i = 0; i < fields.length; i++) {
+        fields[i].disabled = !enabled;
+    }
+}
+
+
+function saveAp() {
+    var mode = parseInt(document.getElementById('wifiMode').value, 10);
+    var ssid = document.getElementById('apSsid').value.trim();
+    var password = document.getElementById('apPassword').value;
+    var channel = parseInt(document.getElementById('apChannel').value, 10);
+    var maxClients =
+        parseInt(document.getElementById('apMaxClients').value, 10);
+
+    var apEnabled = mode === 2 || mode === 3;
+
+    if (apEnabled && !ssid) {
+        showToast('Access point SSID is required', 'error');
+        return;
+    }
+
+    if (password && password.length < 8) {
+        showToast('Access point password must contain at least 8 characters',
+                  'error');
+        return;
+    }
+
+    if (!Number.isInteger(channel) || channel < 1 || channel > 13) {
+        showToast('Access point channel must be between 1 and 13', 'error');
+        return;
+    }
+
+    if (!Number.isInteger(maxClients) ||
+        maxClients < 1 || maxClients > 10) {
+        showToast('Maximum clients must be between 1 and 10', 'error');
+        return;
+    }
+
+    apiPost('/infrastructure/ap', {
+        mode: mode,
+        ssid: ssid,
+        password: password,
+        channel: channel,
+        hidden: document.getElementById('apHidden').checked,
+        isolation: document.getElementById('apIsolation').checked,
+        maxClients: maxClients
+    }).then(function(data) {
+        if (data.saved) {
+            document.getElementById('apPassword').value = '';
+            showToast('Access point configuration saved — reboot required',
+                      'success');
+        } else {
+            showToast(data.message ||
+                      'Failed to save access point configuration',
+                      'error');
+        }
+    }).catch(function() {
+        showToast('Failed to save access point configuration', 'error');
+    });
+}
+
 
 loadInfrastructure();
 </script>
