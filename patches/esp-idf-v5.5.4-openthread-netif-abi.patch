@@ -1,0 +1,269 @@
+diff --git a/components/esp_netif/lwip/esp_netif_lwip.c b/components/esp_netif/lwip/esp_netif_lwip.c
+index dcdbc53082e..ffc04a4e862 100644
+--- a/components/esp_netif/lwip/esp_netif_lwip.c
++++ b/components/esp_netif/lwip/esp_netif_lwip.c
+@@ -827,6 +827,16 @@ static esp_err_t esp_netif_new_api(esp_netif_api_msg_t *msg)
+         return ESP_FAIL;
+     }
+
++#if LWIP_ESP_BR_NETIF_ABI_COMPAT
++    /* ESP-NETIF stores its owner pointer before netif_add() is called. */
++    if (netif_esp_br_clients_prepare(lwip_netif) != ERR_OK) {
++        free(lwip_netif);
++        free(esp_netif->ip_info_old);
++        free(esp_netif->ip_info);
++        free(esp_netif);
++        return ESP_ERR_NO_MEM;
++    }
++#endif
+     esp_netif->lwip_netif = lwip_netif;
+
+     esp_netif_add_to_list_unsafe(esp_netif);
+@@ -1023,6 +1033,11 @@ static esp_err_t esp_netif_destroy_api(esp_netif_api_msg_t *msg)
+     free(esp_netif->if_desc);
+     esp_netif_lwip_remove(esp_netif);
+     esp_netif_destroy_related(esp_netif);
++#if LWIP_ESP_BR_NETIF_ABI_COMPAT
++    /* Also covers destruction before addition and configuration failures.
++     * Release is harmless if netif_remove() already released the entry. */
++    netif_esp_br_clients_release(esp_netif->lwip_netif);
++#endif
+     free(esp_netif->lwip_netif);
+     free(esp_netif->hostname);
+     esp_netif_update_default_netif(esp_netif, ESP_NETIF_STOPPED);
+diff --git a/components/lwip/port/include/lwipopts.h b/components/lwip/port/include/lwipopts.h
+index 54f47b37d60..8767b3ad373 100644
+--- a/components/lwip/port/include/lwipopts.h
++++ b/components/lwip/port/include/lwipopts.h
+@@ -774,6 +774,15 @@ static inline uint32_t timeout_from_offered(uint32_t lease, uint32_t min)
+
+ #define LWIP_NUM_NETIF_CLIENT_DATA      (LWIP_ESP_NETIF_DATA + CONFIG_LWIP_NUM_NETIF_CLIENT_DATA)
+
++/* ESP-IDF v5.5.4 ESP32 BR archive embeds a stock-size struct netif.
++ * Keep extra bridge client slots out of that binary-visible structure. */
++#if defined(CONFIG_IDF_TARGET_ESP32) && defined(CONFIG_OPENTHREAD_BORDER_ROUTER) && defined(CONFIG_ESP_NETIF_BRIDGE_EN)
++#define LWIP_ESP_BR_NETIF_ABI_COMPAT 1
++#else
++#define LWIP_ESP_BR_NETIF_ABI_COMPAT 0
++#endif
++
++
+ /**
+  * BRIDGEIF_MAX_PORTS: this is used to create a typedef used for forwarding
+  * bit-fields: the number of bits required is this + 1 (for the internal/cpu port)
+diff --git a/components/lwip/lwip/src/core/netif.c b/components/lwip/lwip/src/core/netif.c
+index 53e31778..2574fd47 100644
+--- a/components/lwip/lwip/src/core/netif.c
++++ b/components/lwip/lwip/src/core/netif.c
+@@ -57,6 +57,7 @@
+ #include "lwip/ip_addr.h"
+ #include "lwip/ip6_addr.h"
+ #include "lwip/netif.h"
++#include "lwip/mem.h"
+ #include "lwip/priv/tcp_priv.h"
+ #include "lwip/udp.h"
+ #include "lwip/priv/raw_priv.h"
+@@ -283,6 +284,128 @@ netif_add_noaddr(struct netif *netif, void *state, netif_init_fn init, netif_inp
+  *
+  * @return netif, or NULL if failed.
+  */
++#if LWIP_ESP_BR_NETIF_ABI_COMPAT
++/* Local ESP-IDF v5.5.4 ESP32/OpenThread ABI workaround. Internal client IDs
++ * retain their inline slots; allocated client IDs live in this side table.
++ * Entries exist before driver init, through remove callbacks, and are released
++ * on init failure/removal. Allocation failure makes netif_add fail normally.
++ * Table traversal is protected for ESP-NETIF lookups outside the TCP/IP task;
++ * callers must still obey the existing netif lifetime and data-access rules. */
++#include <stddef.h>
++_Static_assert(sizeof(struct netif) == 560, "ESP32 BR archive netif size ABI");
++_Static_assert(offsetof(struct netif, next) == 0, "ESP32 BR archive next ABI");
++_Static_assert(offsetof(struct netif, ip_addr) == 4, "ESP32 BR archive ip_addr ABI");
++_Static_assert(offsetof(struct netif, netmask) == 28, "ESP32 BR archive netmask ABI");
++_Static_assert(offsetof(struct netif, gw) == 52, "ESP32 BR archive gw ABI");
++_Static_assert(offsetof(struct netif, ip6_addr) == 76, "ESP32 BR archive ip6_addr ABI");
++_Static_assert(offsetof(struct netif, ip6_addr_state) == 364, "ESP32 BR archive ip6_addr_state ABI");
++_Static_assert(offsetof(struct netif, ip6_addr_valid_life) == 376, "ESP32 BR archive ip6_addr_valid_life ABI");
++_Static_assert(offsetof(struct netif, ip6_addr_pref_life) == 424, "ESP32 BR archive ip6_addr_pref_life ABI");
++_Static_assert(offsetof(struct netif, input) == 472, "ESP32 BR archive input ABI");
++_Static_assert(offsetof(struct netif, output) == 476, "ESP32 BR archive output ABI");
++_Static_assert(offsetof(struct netif, linkoutput) == 480, "ESP32 BR archive linkoutput ABI");
++_Static_assert(offsetof(struct netif, output_ip6) == 484, "ESP32 BR archive output_ip6 ABI");
++_Static_assert(offsetof(struct netif, status_callback) == 488, "ESP32 BR archive status_callback ABI");
++_Static_assert(offsetof(struct netif, state) == 492, "ESP32 BR archive state ABI");
++_Static_assert(offsetof(struct netif, client_data) == 496, "ESP32 BR archive client_data ABI");
++_Static_assert(offsetof(struct netif, hostname) == 512, "ESP32 BR archive hostname ABI");
++_Static_assert(offsetof(struct netif, mtu) == 516, "ESP32 BR archive mtu ABI");
++_Static_assert(offsetof(struct netif, mtu6) == 518, "ESP32 BR archive mtu6 ABI");
++_Static_assert(offsetof(struct netif, hwaddr) == 520, "ESP32 BR archive hwaddr ABI");
++_Static_assert(offsetof(struct netif, hwaddr_len) == 526, "ESP32 BR archive hwaddr_len ABI");
++_Static_assert(offsetof(struct netif, flags) == 527, "ESP32 BR archive flags ABI");
++_Static_assert(offsetof(struct netif, name) == 528, "ESP32 BR archive name ABI");
++_Static_assert(offsetof(struct netif, num) == 530, "ESP32 BR archive num ABI");
++_Static_assert(offsetof(struct netif, ip6_autoconfig_enabled) == 531, "ESP32 BR archive ip6_autoconfig_enabled ABI");
++_Static_assert(offsetof(struct netif, rs_count) == 532, "ESP32 BR archive rs_count ABI");
++_Static_assert(offsetof(struct netif, igmp_mac_filter) == 536, "ESP32 BR archive igmp_mac_filter ABI");
++_Static_assert(offsetof(struct netif, mld_mac_filter) == 540, "ESP32 BR archive mld_mac_filter ABI");
++_Static_assert(offsetof(struct netif, acd_list) == 544, "ESP32 BR archive acd_list ABI");
++_Static_assert(offsetof(struct netif, loop_first) == 548, "ESP32 BR archive loop_first ABI");
++_Static_assert(offsetof(struct netif, loop_last) == 552, "ESP32 BR archive loop_last ABI");
++_Static_assert(offsetof(struct netif, loop_cnt_current) == 556, "ESP32 BR archive loop_cnt_current ABI");
++_Static_assert(offsetof(struct netif, reschedule_poll) == 558, "ESP32 BR archive reschedule_poll ABI");
++_Static_assert(LWIP_NETIF_CLIENT_DATA_INDEX_MAX == 4, "ESP32 BR internal client IDs ABI");
++_Static_assert(LWIP_NUM_NETIF_CLIENT_DATA >= 2, "Bridge and ESP-NETIF need two client slots");
++
++struct netif_esp_br_clients {
++  struct netif_esp_br_clients *next;
++  struct netif *netif;
++  void *data[LWIP_NUM_NETIF_CLIENT_DATA];
++};
++static struct netif_esp_br_clients *netif_esp_br_clients_head;
++
++err_t
++netif_esp_br_clients_prepare(struct netif *netif)
++{
++  struct netif_esp_br_clients *entry;
++  SYS_ARCH_DECL_PROTECT(level);
++  /* Creation/addition/destruction are serialized by the lwIP core. */
++  LWIP_ASSERT_CORE_LOCKED();
++  SYS_ARCH_PROTECT(level);
++  for (entry = netif_esp_br_clients_head; entry != NULL; entry = entry->next) {
++    if (entry->netif == netif) {
++      SYS_ARCH_UNPROTECT(level);
++      return ERR_OK;
++    }
++  }
++  SYS_ARCH_UNPROTECT(level);
++  entry = mem_calloc(1, sizeof(*entry));
++  if (entry == NULL) {
++    return ERR_MEM;
++  }
++  entry->netif = netif;
++  SYS_ARCH_PROTECT(level);
++  entry->next = netif_esp_br_clients_head;
++  netif_esp_br_clients_head = entry;
++  SYS_ARCH_UNPROTECT(level);
++  return ERR_OK;
++}
++
++void
++netif_esp_br_clients_release(struct netif *netif)
++{
++  struct netif_esp_br_clients **link;
++  struct netif_esp_br_clients *entry = NULL;
++  SYS_ARCH_DECL_PROTECT(level);
++  SYS_ARCH_PROTECT(level);
++  for (link = &netif_esp_br_clients_head; *link != NULL; link = &(*link)->next) {
++    if ((*link)->netif == netif) {
++      entry = *link;
++      *link = entry->next;
++      break;
++    }
++  }
++  SYS_ARCH_UNPROTECT(level);
++  if (entry != NULL) {
++    mem_free(entry);
++  }
++}
++
++void **
++netif_esp_br_client_data(const struct netif *netif, u8_t id)
++{
++  struct netif_esp_br_clients *entry;
++  void **slot = NULL;
++  SYS_ARCH_DECL_PROTECT(level);
++  LWIP_ASSERT("invalid client ID", id < LWIP_NETIF_CLIENT_DATA_INDEX_MAX + LWIP_NUM_NETIF_CLIENT_DATA);
++  if (id < LWIP_NETIF_CLIENT_DATA_INDEX_MAX) {
++    /* Reads accept const netifs; the setter still addresses the same slot. */
++    return (void **)&netif->client_data[id];
++  }
++  SYS_ARCH_PROTECT(level);
++  for (entry = netif_esp_br_clients_head; entry != NULL; entry = entry->next) {
++    if (entry->netif == netif) {
++      slot = &entry->data[id - LWIP_NETIF_CLIENT_DATA_INDEX_MAX];
++      break;
++    }
++  }
++  SYS_ARCH_UNPROTECT(level);
++  LWIP_ASSERT("client data requires explicit preparation", slot != NULL);
++  return slot;
++}
++#endif /* LWIP_ESP_BR_NETIF_ABI_COMPAT */
++
+ struct netif *
+ netif_add(struct netif *netif,
+ #if LWIP_IPV4
+@@ -306,6 +429,16 @@ netif_add(struct netif *netif,
+   LWIP_ERROR("netif_add: invalid netif", netif != NULL, return NULL);
+   LWIP_ERROR("netif_add: No init function given", init != NULL, return NULL);
+
++#if LWIP_ESP_BR_NETIF_ABI_COMPAT
++  if (netif_esp_br_clients_prepare(netif) != ERR_OK) {
++    return NULL;
++  }
++  /* Match the inline client-data reset, including pre-add ESP-NETIF data. */
++  memset(netif_esp_br_client_data(netif, LWIP_NETIF_CLIENT_DATA_INDEX_MAX),
++         0, LWIP_NUM_NETIF_CLIENT_DATA * sizeof(void *));
++#endif
++
++
+ #if LWIP_IPV4
+   if (ipaddr == NULL) {
+     ipaddr = ip_2_ip4(IP4_ADDR_ANY);
+@@ -394,6 +527,9 @@ netif_add(struct netif *netif,
+
+   /* call user specified initialization function for netif */
+   if (init(netif) != ERR_OK) {
++#if LWIP_ESP_BR_NETIF_ABI_COMPAT
++    netif_esp_br_clients_release(netif);
++#endif
+     return NULL;
+   }
+ #if LWIP_IPV6 && LWIP_ND6_ALLOW_RA_UPDATES
+@@ -843,6 +979,9 @@ netif_remove(struct netif *netif)
+     netif->remove_callback(netif);
+   }
+ #endif /* LWIP_NETIF_REMOVE_CALLBACK */
++#if LWIP_ESP_BR_NETIF_ABI_COMPAT
++  netif_esp_br_clients_release(netif);
++#endif
+   LWIP_DEBUGF( NETIF_DEBUG, ("netif_remove: removed netif\n") );
+ }
+
+diff --git a/components/lwip/lwip/src/include/lwip/netif.h b/components/lwip/lwip/src/include/lwip/netif.h
+index d5cbe5ea..f638a079 100644
+--- a/components/lwip/lwip/src/include/lwip/netif.h
++++ b/components/lwip/lwip/src/include/lwip/netif.h
+@@ -237,8 +237,18 @@ u8_t netif_alloc_client_data_id(void);
+ /** @ingroup netif_cd
+  * Get client data. Obtain ID from netif_alloc_client_data_id().
+  */
++#if LWIP_ESP_BR_NETIF_ABI_COMPAT
++/* Serialized lifecycle hooks; prepare is idempotent and does not clear data.
++ * netif_add resets slots; init failure/removal release them. Owners that use
++ * slots before addition must prepare explicitly and release before freeing. */
++err_t netif_esp_br_clients_prepare(struct netif *netif);
++void netif_esp_br_clients_release(struct netif *netif);
++void **netif_esp_br_client_data(const struct netif *netif, u8_t id);
++#define netif_get_client_data(netif, id)       (*netif_esp_br_client_data((netif), (id)))
++#else
+ #define netif_get_client_data(netif, id)       (netif)->client_data[(id)]
+ #endif
++#endif
+
+ #if (LWIP_IPV4 && LWIP_ARP && (ARP_TABLE_SIZE > 0x7f)) || (LWIP_IPV6 && (LWIP_ND6_NUM_DESTINATIONS > 0x7f))
+ typedef u16_t netif_addr_idx_t;
+@@ -331,8 +341,14 @@ struct netif {
+    *  to state information for the device. */
+   void *state;
+ #ifdef netif_get_client_data
++#if LWIP_ESP_BR_NETIF_ABI_COMPAT
++  /* Preserve the four internal slots and every legacy field/sizeof offset.
++   * The prebuilt NAT64 implementation owns a 560-byte instance: no tail growth. */
++  void* client_data[LWIP_NETIF_CLIENT_DATA_INDEX_MAX];
++#else
+   void* client_data[LWIP_NETIF_CLIENT_DATA_INDEX_MAX + LWIP_NUM_NETIF_CLIENT_DATA];
+ #endif
++#endif
+ #if LWIP_NETIF_HOSTNAME
+   /* the hostname for this netif, NULL is a valid value */
+   const char*  hostname;

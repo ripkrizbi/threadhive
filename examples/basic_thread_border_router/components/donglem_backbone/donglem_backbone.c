@@ -1,5 +1,6 @@
 #include "donglem_backbone.h"
 #include "donglem_network_config.h"
+#include "donglem_bridge.h"
 
 #include <stdbool.h>
 
@@ -28,7 +29,27 @@
 static const char *TAG = "donglem_backbone";
 
 #if CONFIG_EXAMPLE_CONNECT_ETHERNET
-esp_err_t example_ethernet_pre_start(esp_netif_t *netif)
+/*
+ * A physical Ethernet interface that participates in an L2 bridge must
+ * not create its own L3/DHCP interface.
+ */
+void example_ethernet_configure_netif(
+    esp_netif_inherent_config_t *config)
+{
+    if (donglem_bridge_should_start()) {
+        ESP_LOGI(TAG,
+                 "Ethernet will operate as an L2 bridge port");
+        config->flags = 0;
+    }
+}
+
+bool example_ethernet_enable_ipv6(esp_netif_t *netif)
+{
+    (void)netif;
+    return !donglem_bridge_should_start();
+}
+
+static esp_err_t configure_ethernet_ipv4(esp_netif_t *netif)
 {
     donglem_network_config_t config;
 
@@ -38,7 +59,7 @@ esp_err_t example_ethernet_pre_start(esp_netif_t *netif)
         "Failed to load Ethernet configuration");
 
     if (config.eth_dhcp) {
-        ESP_LOGI(TAG, "Ethernet IPv4 configuration: DHCP");
+        ESP_LOGI(TAG, "Infrastructure IPv4 configuration: DHCP");
         return ESP_OK;
     }
 
@@ -52,8 +73,11 @@ esp_err_t example_ethernet_pre_start(esp_netif_t *netif)
     }
 
     esp_err_t err = esp_netif_dhcpc_stop(netif);
-    if (err != ESP_OK && err != ESP_ERR_ESP_NETIF_DHCP_ALREADY_STOPPED) {
-        ESP_LOGE(TAG, "Failed to stop Ethernet DHCP client: %s",
+
+    if (err != ESP_OK &&
+        err != ESP_ERR_ESP_NETIF_DHCP_ALREADY_STOPPED) {
+        ESP_LOGE(TAG,
+                 "Failed to stop infrastructure DHCP client: %s",
                  esp_err_to_name(err));
         return err;
     }
@@ -61,7 +85,7 @@ esp_err_t example_ethernet_pre_start(esp_netif_t *netif)
     ESP_RETURN_ON_ERROR(
         esp_netif_set_ip_info(netif, &ip_info),
         TAG,
-        "Failed to set static Ethernet IPv4 configuration");
+        "Failed to set static infrastructure IPv4 configuration");
 
     if (config.eth_dns[0] != '\0') {
         esp_netif_dns_info_t dns = {0};
@@ -79,16 +103,45 @@ esp_err_t example_ethernet_pre_start(esp_netif_t *netif)
                                    ESP_NETIF_DNS_MAIN,
                                    &dns),
             TAG,
-            "Failed to set Ethernet DNS");
+            "Failed to set infrastructure DNS");
     }
 
     ESP_LOGI(TAG,
-             "Ethernet IPv4 configuration: static %s/%s gw %s",
+             "Infrastructure IPv4 configuration: static %s/%s gw %s",
              config.eth_ip,
              config.eth_netmask,
              config.eth_gateway);
 
     return ESP_OK;
+}
+
+static esp_netif_t *ethernet_backbone_netif(void)
+{
+    if (donglem_bridge_is_active()) {
+        return donglem_bridge_get_netif();
+    }
+
+    return get_example_netif_from_desc(EXAMPLE_NETIF_DESC_ETH);
+}
+
+esp_err_t example_ethernet_pre_start(esp_netif_t *netif)
+{
+    if (!donglem_bridge_should_start()) {
+        return configure_ethernet_ipv4(netif);
+    }
+
+    ESP_RETURN_ON_ERROR(
+        donglem_bridge_prepare(netif),
+        TAG,
+        "Failed to prepare Ethernet/SoftAP bridge");
+
+    esp_netif_t *br = donglem_bridge_get_netif();
+
+    if (br == NULL) {
+        return ESP_ERR_INVALID_STATE;
+    }
+
+    return configure_ethernet_ipv4(br);
 }
 #endif
 
@@ -117,8 +170,7 @@ static bool netif_has_ipv4(esp_netif_t *netif)
 static esp_netif_t *preferred_backbone(void)
 {
 #if CONFIG_EXAMPLE_CONNECT_ETHERNET
-    esp_netif_t *eth =
-        get_example_netif_from_desc(EXAMPLE_NETIF_DESC_ETH);
+    esp_netif_t *eth = ethernet_backbone_netif();
 
     if (s_eth_link_up && netif_has_ipv4(eth)) {
         return eth;
@@ -163,8 +215,7 @@ esp_err_t donglem_backbone_get_status(
     *status = (donglem_backbone_status_t){0};
 
 #if CONFIG_EXAMPLE_CONNECT_ETHERNET
-    esp_netif_t *eth =
-        get_example_netif_from_desc(EXAMPLE_NETIF_DESC_ETH);
+    esp_netif_t *eth = ethernet_backbone_netif();
 
     status->ethernet_link = s_eth_link_up;
 
@@ -202,7 +253,7 @@ esp_err_t donglem_backbone_get_status(
         }
     }
 
-    if (s_active == eth) {
+    if (eth != NULL && s_active == eth) {
         status->active = DONGLEM_BACKBONE_ETHERNET;
     }
 #endif
@@ -213,7 +264,7 @@ esp_err_t donglem_backbone_get_status(
 
     status->wifi_has_ip = netif_has_ipv4(wifi);
 
-    if (s_active == wifi) {
+    if (wifi != NULL && s_active == wifi) {
         status->active = DONGLEM_BACKBONE_WIFI;
     }
 #endif
@@ -228,9 +279,10 @@ static const char *backbone_name(esp_netif_t *netif)
     }
 
 #if CONFIG_EXAMPLE_CONNECT_ETHERNET
-    if (netif ==
-        get_example_netif_from_desc(EXAMPLE_NETIF_DESC_ETH)) {
-        return "Ethernet";
+    if (netif == ethernet_backbone_netif()) {
+        return donglem_bridge_is_active()
+                   ? "Ethernet bridge"
+                   : "Ethernet";
     }
 #endif
 
@@ -379,6 +431,7 @@ static void network_event_handler(void *arg,
             relevant = true;
             break;
 
+        case ETHERNET_EVENT_STOP:
         case ETHERNET_EVENT_DISCONNECTED:
             s_eth_link_up = false;
             ESP_LOGW(TAG, "Ethernet physical link down");
@@ -395,12 +448,6 @@ static void network_event_handler(void *arg,
         switch (event_id) {
 #if CONFIG_EXAMPLE_CONNECT_ETHERNET
         case IP_EVENT_ETH_GOT_IP:
-            /*
-             * Link-up can occur before this manager registers its
-             * ETH_EVENT handler during boot. A valid Ethernet IPv4
-             * therefore also proves that the physical link is up.
-             */
-            s_eth_link_up = true;
             relevant = true;
             break;
 

@@ -3,9 +3,9 @@ index f87e39f017b..4760109b943 100644
 --- a/components/openthread/src/esp_openthread_cli.c
 +++ b/components/openthread/src/esp_openthread_cli.c
 @@ -27,17 +27,58 @@
- 
+
  static TaskHandle_t s_cli_task;
- 
+
 +typedef int (*esp_ot_cli_secondary_output_cb_t)(
 +    void *context,
 +    const char *format,
@@ -26,7 +26,7 @@ index f87e39f017b..4760109b943 100644
  {
      char prompt_check[3];
      int ret = 0;
- 
+
 -    vsnprintf(prompt_check, sizeof(prompt_check), format, args);
 +    va_list args_check;
 +    va_copy(args_check, args);
@@ -61,7 +61,7 @@ index f87e39f017b..4760109b943 100644
 +
      return ret;
  }
- 
+
 diff --git a/components/openthread/src/port/esp_openthread_trel.c b/components/openthread/src/port/esp_openthread_trel.c
 index 8eca69ce4e6..781433b96c9 100644
 --- a/components/openthread/src/port/esp_openthread_trel.c
@@ -69,7 +69,7 @@ index 8eca69ce4e6..781433b96c9 100644
 @@ -69,13 +69,15 @@ static void trel_browse_notifier(mdns_result_t *result)
              uint8_t *trel_txt = NULL;
              size_t trel_txt_len = 0;
- 
+
 -            if (!s_trel_netif) {
 -                s_trel_netif = result->esp_netif;
 -            } else if (s_trel_netif != result->esp_netif) {
@@ -79,7 +79,7 @@ index 8eca69ce4e6..781433b96c9 100644
                  result = result->next;
                  continue;
              }
- 
+
 +            s_trel_netif = backbone_netif;
 +
              for (size_t index = 0; index < result->txt_count; index++) {
@@ -91,21 +91,21 @@ index 8eca69ce4e6..781433b96c9 100644
      s_trel_event_fd = -1;
 +    s_trel_netif = NULL;
  }
- 
+
  const otPlatTrelCounters *otPlatTrelGetCounters(otInstance *aInstance)
 diff --git a/examples/common_components/protocol_examples_common/eth_connect.c b/examples/common_components/protocol_examples_common/eth_connect.c
-index ad48069021e..5c32c37875c 100644
+index ad48069021e..ecd7d5e036c 100644
 --- a/examples/common_components/protocol_examples_common/eth_connect.c
 +++ b/examples/common_components/protocol_examples_common/eth_connect.c
 @@ -26,7 +26,7 @@ static SemaphoreHandle_t s_semph_get_ip_addrs = NULL;
  static SemaphoreHandle_t s_semph_get_ip6_addrs = NULL;
  #endif
- 
+
 -static esp_netif_t *eth_start(void);
 +esp_netif_t *example_ethernet_start(void);
  static void eth_stop(void);
- 
- 
+
+
 @@ -40,7 +40,9 @@ static void eth_on_got_ip(void *arg, esp_event_base_t event_base,
          return;
      }
@@ -115,9 +115,9 @@ index ad48069021e..5c32c37875c 100644
 +        xSemaphoreGive(s_semph_get_ip_addrs);
 +    }
  }
- 
+
  #if CONFIG_EXAMPLE_CONNECT_IPV6
-@@ -56,8 +58,10 @@ static void eth_on_got_ipv6(void *arg, esp_event_base_t event_base,
+@@ -56,8 +58,17 @@ static void eth_on_got_ipv6(void *arg, esp_event_base_t event_base,
      ESP_LOGI(TAG, "Got IPv6 event: Interface \"%s\" address: " IPV6STR ", type: %s", esp_netif_get_desc(event->esp_netif),
               IPV62STR(event->ip6_info.ip), example_ipv6_addr_types_to_str[ipv6_type]);
      if (ipv6_type == EXAMPLE_CONNECT_PREFERRED_IPV6_TYPE) {
@@ -125,19 +125,67 @@ index ad48069021e..5c32c37875c 100644
          xSemaphoreGive(s_semph_get_ip6_addrs);
      }
 +    }
++}
++
++__attribute__((weak))
++bool example_ethernet_enable_ipv6(esp_netif_t *netif)
++{
++    (void)netif;
++    return true;
  }
- 
+
  static void on_eth_event(void *esp_netif, esp_event_base_t event_base,
-@@ -80,7 +84,7 @@ static esp_eth_mac_t *s_mac = NULL;
+@@ -66,7 +77,9 @@ static void on_eth_event(void *esp_netif, esp_event_base_t event_base,
+     switch (event_id) {
+     case ETHERNET_EVENT_CONNECTED:
+         ESP_LOGI(TAG, "Ethernet Link Up");
+-        ESP_ERROR_CHECK(esp_netif_create_ip6_linklocal(esp_netif));
++        if (example_ethernet_enable_ipv6(esp_netif)) {
++            ESP_ERROR_CHECK(esp_netif_create_ip6_linklocal(esp_netif));
++        }
+         break;
+     default:
+         break;
+@@ -80,9 +93,28 @@ static esp_eth_mac_t *s_mac = NULL;
  static esp_eth_phy_t *s_phy = NULL;
  static esp_eth_netif_glue_handle_t s_eth_glue = NULL;
- 
+
 -static esp_netif_t *eth_start(void)
++__attribute__((weak))
++esp_err_t example_ethernet_pre_start(esp_netif_t *netif)
++{
++    return ESP_OK;
++}
++
++__attribute__((weak))
++void example_ethernet_configure_netif(esp_netif_inherent_config_t *config)
++{
++    (void)config;
++}
++
 +esp_netif_t *example_ethernet_start(void)
  {
      esp_netif_inherent_config_t esp_netif_config = ESP_NETIF_INHERENT_DEFAULT_ETH();
++
++    /*
++     * Allow applications to alter the inherent netif configuration before
++     * esp_netif_new().  This is required for bridge ports, which must not
++     * carry their own L3 configuration.
++     */
++    example_ethernet_configure_netif(&esp_netif_config);
      // Warning: the interface desc is used in tests to capture actual connection details (IP, gw, mask)
-@@ -233,7 +237,7 @@ esp_err_t example_ethernet_connect(void)
+     esp_netif_config.if_desc = EXAMPLE_NETIF_DESC_ETH;
+     esp_netif_config.route_prio = 64;
+@@ -169,6 +201,8 @@ static esp_netif_t *eth_start(void)
+     s_eth_glue = esp_eth_new_netif_glue(s_eth_handle);
+     esp_netif_attach(netif, s_eth_glue);
+
++    ESP_ERROR_CHECK(example_ethernet_pre_start(netif));
++
+     // Register user defined event handlers
+     ESP_ERROR_CHECK(esp_event_handler_register(IP_EVENT, IP_EVENT_ETH_GOT_IP, &eth_on_got_ip, NULL));
+ #ifdef CONFIG_EXAMPLE_CONNECT_IPV6
+@@ -233,7 +267,7 @@ esp_err_t example_ethernet_connect(void)
          return ESP_ERR_NO_MEM;
      }
  #endif
@@ -147,14 +195,26 @@ index ad48069021e..5c32c37875c 100644
  #if CONFIG_EXAMPLE_CONNECT_IPV4
      xSemaphoreTake(s_semph_get_ip_addrs, portMAX_DELAY);
 diff --git a/examples/common_components/protocol_examples_common/include/example_common_private.h b/examples/common_components/protocol_examples_common/include/example_common_private.h
-index ad6ef537e42..4e0b73f1f96 100644
+index ad6ef537e42..7f6f5bbd149 100644
 --- a/examples/common_components/protocol_examples_common/include/example_common_private.h
 +++ b/examples/common_components/protocol_examples_common/include/example_common_private.h
-@@ -44,6 +44,7 @@ void example_print_all_netif_ips(const char *prefix);
+@@ -8,6 +8,7 @@
+ #pragma once
+
+ #include "esp_err.h"
++#include "esp_netif.h"
+ #include "esp_wifi.h"
+ #include "sdkconfig.h"
+
+@@ -44,6 +45,11 @@ void example_print_all_netif_ips(const char *prefix);
  void example_wifi_shutdown(void);
  esp_err_t example_wifi_connect(void);
  void example_ethernet_shutdown(void);
 +esp_netif_t *example_ethernet_start(void);
++/* Override to keep a physical bridge port free of IPv6 addresses. */
++bool example_ethernet_enable_ipv6(esp_netif_t *netif);
++void example_ethernet_configure_netif(esp_netif_inherent_config_t *config);
++esp_err_t example_ethernet_pre_start(esp_netif_t *netif);
  esp_err_t example_ethernet_connect(void);
  void example_thread_shutdown(void);
  esp_err_t example_thread_connect(void);

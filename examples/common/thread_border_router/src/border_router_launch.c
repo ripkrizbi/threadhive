@@ -53,6 +53,7 @@
 #include "ot_examples_common.h"
 #include "donglem_backbone.h"
 #include "donglem_wifi.h"
+#include "donglem_bridge.h"
 
 
 void tcp_cli_start(void);
@@ -63,50 +64,72 @@ void tcp_cli_start(void);
 
 #define TAG "esp_ot_br"
 
-#if CONFIG_EXAMPLE_CONNECT_WIFI && CONFIG_OPENTHREAD_BR_AUTO_START
-/**
- * @brief Save Wi-Fi configuration to NVS and connect
- *
- * @param ssid Wi-Fi SSID
- * @param password Wi-Fi password (can be NULL for open network)
- * @return true if connection successful, false otherwise
- */
-static bool wifi_config_save_and_connect(const char *ssid, const char *password)
-{
-    if (esp_ot_wifi_connect(ssid, password) == ESP_OK) {
-        ESP_LOGI(TAG, "Connected to Wi-Fi: %s", ssid);
-
-        // Save to NVS
-        if (esp_ot_wifi_config_set_ssid(ssid) != ESP_OK) {
-            ESP_LOGE(TAG, "Failed to save Wi-Fi SSID to NVS");
-            return false;
-        }
-
-        if (password && strlen(password) > 0) {
-            if (esp_ot_wifi_config_set_password(password) != ESP_OK) {
-                ESP_LOGE(TAG, "Failed to save Wi-Fi password to NVS");
-                return false;
-            }
-        } else {
-            // Clear password for open network
-            if (esp_ot_wifi_config_set_password("") != ESP_OK) {
-                ESP_LOGE(TAG, "Failed to clear Wi-Fi password in NVS");
-                return false;
-            }
-        }
-        return true;
-    }
-    return false;
-}
-#endif
-
-
 #if CONFIG_OPENTHREAD_BR_AUTO_START
 static void ot_br_init(void *ctx)
 {
+    ESP_ERROR_CHECK(donglem_bridge_configure());
+
+    /*
+     * Start Thread independently of infrastructure availability.
+     * donglem_backbone will initialise/deinitialise border-routing
+     * services whenever a usable backbone appears.
+     */
+    esp_openthread_lock_acquire(portMAX_DELAY);
+
+    otOperationalDatasetTlvs dataset;
+    otError error =
+        otDatasetGetActiveTlvs(esp_openthread_get_instance(), &dataset);
+
+    if (error != OT_ERROR_NONE) {
+        otOperationalDataset new_dataset;
+
+        error = otDatasetCreateNewNetwork(
+            esp_openthread_get_instance(),
+            &new_dataset);
+
+        assert(error == OT_ERROR_NONE);
+
+        uint8_t mac[6];
+
+        if (esp_read_mac(mac, ESP_MAC_BASE) == ESP_OK) {
+            char network_name[OT_NETWORK_NAME_MAX_SIZE + 1];
+
+            snprintf(network_name,
+                     sizeof(network_name),
+                     "ESP-BR-%02X%02X",
+                     mac[4],
+                     mac[5]);
+
+            memcpy(new_dataset.mNetworkName.m8,
+                   network_name,
+                   strlen(network_name) + 1);
+
+            new_dataset.mComponents.mIsNetworkNamePresent = true;
+        }
+
+        otDatasetConvertToTlvs(&new_dataset, &dataset);
+
+        ESP_LOGI(TAG, "Created new random Thread dataset");
+    }
+
+    ESP_ERROR_CHECK(esp_openthread_auto_start(&dataset));
+
+    esp_openthread_lock_release();
+
+    ESP_ERROR_CHECK(donglem_backbone_init());
+
 #if CONFIG_EXAMPLE_CONNECT_ETHERNET
     ESP_LOGI(TAG, "Starting Ethernet non-blocking");
     example_ethernet_start();
+
+    /*
+     * In AP bridge mode, donglem_bridge_prepare() was called from the
+     * Ethernet pre-start hook. Ethernet is now running, so start the
+     * already-configured bridged AP.
+     */
+    if (donglem_bridge_is_active()) {
+        ESP_ERROR_CHECK(donglem_bridge_start_wifi());
+    }
 #endif
 
 #if CONFIG_EXAMPLE_CONNECT_WIFI
@@ -114,9 +137,14 @@ static void ot_br_init(void *ctx)
     char wifi_password[64] = "";
     bool has_nvs_wifi_config = false;
 
-    example_wifi_start();
-
-    ESP_ERROR_CHECK(donglem_wifi_start_ap());
+    /*
+     * AP-only bridge mode owns Wi-Fi initialization itself.
+     * STA and STA_AP continue to use the existing Wi-Fi path.
+     */
+    if (!donglem_bridge_is_active()) {
+        example_wifi_start();
+        ESP_ERROR_CHECK(donglem_wifi_start_ap());
+    }
 
     if (esp_ot_wifi_config_get_ssid(wifi_ssid) == ESP_OK) {
         esp_ot_wifi_config_get_password(wifi_password);
@@ -172,55 +200,6 @@ static void ot_br_init(void *ctx)
         ESP_ERROR_CHECK(example_wifi_sta_do_connect(wifi_config, false));
     }
 #endif
-
-    /*
-     * Start Thread independently of infrastructure availability.
-     * donglem_backbone will initialise/deinitialise border-routing
-     * services whenever a usable backbone appears.
-     */
-    esp_openthread_lock_acquire(portMAX_DELAY);
-
-    otOperationalDatasetTlvs dataset;
-    otError error =
-        otDatasetGetActiveTlvs(esp_openthread_get_instance(), &dataset);
-
-    if (error != OT_ERROR_NONE) {
-        otOperationalDataset new_dataset;
-
-        error = otDatasetCreateNewNetwork(
-            esp_openthread_get_instance(),
-            &new_dataset);
-
-        assert(error == OT_ERROR_NONE);
-
-        uint8_t mac[6];
-
-        if (esp_read_mac(mac, ESP_MAC_BASE) == ESP_OK) {
-            char network_name[OT_NETWORK_NAME_MAX_SIZE + 1];
-
-            snprintf(network_name,
-                     sizeof(network_name),
-                     "ESP-BR-%02X%02X",
-                     mac[4],
-                     mac[5]);
-
-            memcpy(new_dataset.mNetworkName.m8,
-                   network_name,
-                   strlen(network_name) + 1);
-
-            new_dataset.mComponents.mIsNetworkNamePresent = true;
-        }
-
-        otDatasetConvertToTlvs(&new_dataset, &dataset);
-
-        ESP_LOGI(TAG, "Created new random Thread dataset");
-    }
-
-    ESP_ERROR_CHECK(esp_openthread_auto_start(&dataset));
-
-    esp_openthread_lock_release();
-
-    ESP_ERROR_CHECK(donglem_backbone_init());
 
     vTaskDelete(NULL);
 }

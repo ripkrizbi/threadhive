@@ -7,7 +7,8 @@ endif()
 idf_component_register(SRC_DIRS "src"
                        INCLUDE_DIRS "include"
                        REQUIRES
-        donglem_backbone donglem_wifi "${requires}"
+        donglem_backbone donglem_wifi
+        donglem_bridge "${requires}"
 )
 
 if(CONFIG_OPENTHREAD_BR_SOFTAP_SETUP)

@@ -65,3 +65,13 @@ managed_components
 
 # Docs build output
 docs/_build
+/AGENTS.local.md
+
+# ThreadHive bench outputs and local backups
+/examples/basic_thread_border_router/*.bin
+/examples/basic_thread_border_router/idf-diag-*/
+/examples/basic_thread_border_router/idf-diag-*.zip
+/examples/basic_thread_border_router/log/
+/examples/basic_thread_border_router/sdkconfig.b4-radio-working
+/examples/common/thread_border_router/src/*.b3
+/examples/common/thread_border_router/src/*_orig
