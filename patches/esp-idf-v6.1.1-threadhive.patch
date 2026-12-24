@@ -1,0 +1,52 @@
+diff --git a/components/openthread/src/esp_openthread_cli.c b/components/openthread/src/esp_openthread_cli.c
+index c709e588..4be6e4f4 100644
+--- a/components/openthread/src/esp_openthread_cli.c
++++ b/components/openthread/src/esp_openthread_cli.c
+@@ -85,12 +85,27 @@ static bool append_escaped_ot_arg(char *buffer, size_t buffer_size, const char *
+     return true;
+ }
+
++typedef int (*secondary_output_t)(void *, const char *, va_list);
++static secondary_output_t secondary_output;
++static void *secondary_context;
++
++void esp_openthread_cli_set_secondary_output(secondary_output_t callback, void *context)
++{
++    secondary_context = context;
++    secondary_output = callback;
++}
++
+ static int cli_output_callback(void *context, const char *format, va_list args)
+ {
+     char prompt_check[3];
+     int ret = 0;
+     va_list args_copy;
+
++    if (secondary_output) {
++        va_copy(args_copy, args);
++        secondary_output(secondary_context, format, args_copy);
++        va_end(args_copy);
++    }
+     va_copy(args_copy, args);
+     vsnprintf(prompt_check, sizeof(prompt_check), format, args_copy);
+     va_end(args_copy);
+diff --git a/components/openthread/src/port/esp_openthread_trel.c b/components/openthread/src/port/esp_openthread_trel.c
+index 670167fe..8589b52f 100644
+--- a/components/openthread/src/port/esp_openthread_trel.c
++++ b/components/openthread/src/port/esp_openthread_trel.c
+@@ -74,12 +74,12 @@ static void trel_browse_notifier(mdns_result_t *result)
+             uint8_t *trel_txt = NULL;
+             size_t trel_txt_len = 0;
+
+-            if (!s_trel_netif) {
+-                s_trel_netif = result->esp_netif;
+-            } else if (s_trel_netif != result->esp_netif) {
++            esp_netif_t *selected = esp_openthread_get_backbone_netif();
++            if (!selected || result->esp_netif != selected) {
+                 result = result->next;
+                 continue;
+             }
++            s_trel_netif = selected;
+
+             for (size_t index = 0; index < result->txt_count; index++) {
+                 size_t key_len = strlen(result->txt[index].key);
