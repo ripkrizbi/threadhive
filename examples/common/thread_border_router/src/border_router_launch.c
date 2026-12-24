@@ -71,7 +71,7 @@ static void ot_br_init(void *ctx)
 
     /*
      * Start Thread independently of infrastructure availability.
-     * donglem_backbone will initialise/deinitialise border-routing
+     * donglem_backbone will manage border-routing
      * services whenever a usable backbone appears.
      */
     esp_openthread_lock_acquire(portMAX_DELAY);
@@ -120,11 +120,11 @@ static void ot_br_init(void *ctx)
 
 #if CONFIG_EXAMPLE_CONNECT_ETHERNET
     ESP_LOGI(TAG, "Starting Ethernet non-blocking");
-    example_ethernet_start();
+    ESP_ERROR_CHECK(donglem_ethernet_start());
 
     /*
      * In AP bridge mode, donglem_bridge_prepare() was called from the
-     * Ethernet pre-start hook. Ethernet is now running, so start the
+     * application Ethernet initializer. Ethernet is now running, so start the
      * already-configured bridged AP.
      */
     if (donglem_bridge_is_active()) {
@@ -173,24 +173,7 @@ static void ot_br_init(void *ctx)
                 wifi_password,
                 sizeof(wifi_config.sta.password) - 1);
 
-        ESP_LOGI(TAG,
-                 "Starting Wi-Fi non-blocking using stored SSID: %s",
-                 wifi_ssid);
-
-        start_wifi_sta = true;
-    } else if (CONFIG_EXAMPLE_WIFI_SSID[0] != '\0') {
-        strncpy((char *)wifi_config.sta.ssid,
-                CONFIG_EXAMPLE_WIFI_SSID,
-                sizeof(wifi_config.sta.ssid) - 1);
-
-        strncpy((char *)wifi_config.sta.password,
-                CONFIG_EXAMPLE_WIFI_PASSWORD,
-                sizeof(wifi_config.sta.password) - 1);
-
-        ESP_LOGI(TAG,
-                 "Starting Wi-Fi non-blocking using configured SSID: %s",
-                 CONFIG_EXAMPLE_WIFI_SSID);
-
+        ESP_LOGI(TAG, "Starting Wi-Fi using stored configuration");
         start_wifi_sta = true;
     } else {
         ESP_LOGI(TAG, "No Wi-Fi STA configuration; STA connection skipped");
@@ -226,6 +209,11 @@ void launch_openthread_border_router(const esp_openthread_config_t *config,
 
     ESP_ERROR_CHECK(esp_openthread_start(config));
 
+#if CONFIG_OPENTHREAD_CLI_WIFI && CONFIG_OPENTHREAD_BR_AUTO_START
+    // Reserve BR ownership before exposing the Wi-Fi command. Its default
+    // success path otherwise initializes a second BR outside the manager.
+    esp_ot_wifi_border_router_init_flag_set(true);
+#endif
     tcp_cli_start();
 
 #if CONFIG_AUTO_UPDATE_RCP

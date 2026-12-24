@@ -141,7 +141,7 @@ static esp_err_t configure_ap(
     return ESP_OK;
 }
 
-esp_err_t donglem_bridge_prepare(esp_netif_t *eth_netif)
+esp_err_t donglem_bridge_prepare(esp_netif_t *eth_netif, esp_eth_handle_t eth_handle)
 {
     if (!donglem_bridge_should_start()) {
         return ESP_ERR_INVALID_STATE;
@@ -169,8 +169,8 @@ esp_err_t donglem_bridge_prepare(esp_netif_t *eth_netif)
 
     /*
      * Initialize/configure the Wi-Fi driver, but do not start it yet.
-     * Ethernet will be started by example_ethernet_start() after this
-     * pre-start hook returns.
+     * Ethernet will be started by donglem_ethernet_start() after this
+     * function returns.
      */
     ESP_RETURN_ON_ERROR(
         configure_ap(&config),
@@ -217,8 +217,6 @@ esp_err_t donglem_bridge_prepare(esp_netif_t *eth_netif)
     /*
      * Present the same MAC on BR0 as the physical Ethernet interface.
      */
-    esp_eth_handle_t eth_handle = get_example_eth_handle();
-
     if (eth_handle == NULL) {
         ESP_LOGE(TAG, "Ethernet driver handle is unavailable");
         return ESP_ERR_INVALID_STATE;

@@ -4,6 +4,7 @@
 
 #include "esp_err.h"
 #include "esp_netif.h"
+#include "esp_eth.h"
 
 #ifdef __cplusplus
 extern "C" {
@@ -26,7 +27,7 @@ bool donglem_bridge_should_start(void);
 /* True only after BR0 construction is complete; independent of saved NVS. */
 bool donglem_bridge_is_active(void);
 
-esp_err_t donglem_bridge_prepare(esp_netif_t *eth_netif);
+esp_err_t donglem_bridge_prepare(esp_netif_t *eth_netif, esp_eth_handle_t eth_handle);
 
 esp_err_t donglem_bridge_start_wifi(void);
 

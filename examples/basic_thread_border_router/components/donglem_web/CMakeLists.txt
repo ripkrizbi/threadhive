@@ -5,7 +5,7 @@ idf_component_register(
         esp_http_server
         esp_netif
         esp_ot_br_server
-        json
+        espressif__cjson
         openthread
         donglem_network_config
         donglem_backbone

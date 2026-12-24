@@ -11,6 +11,7 @@ idf_component_register(
         openthread
         protocol_examples_common
     PRIV_REQUIRES
+        espressif__ethernet_init
         espressif__esp_ot_cli_extension
 )
 

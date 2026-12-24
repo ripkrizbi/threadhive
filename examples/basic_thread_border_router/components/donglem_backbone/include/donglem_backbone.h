@@ -8,6 +8,8 @@
 extern "C" {
 #endif
 
+esp_err_t donglem_ethernet_start(void);
+
 typedef enum {
     DONGLEM_BACKBONE_NONE = 0,
     DONGLEM_BACKBONE_ETHERNET,

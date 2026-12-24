@@ -3,10 +3,12 @@
 #include "donglem_bridge.h"
 
 #include <stdbool.h>
+#include <stdlib.h>
 
 #include "esp_check.h"
 #include "esp_event.h"
 #include "esp_eth.h"
+#include "ethernet_init.h"
 #include "esp_log.h"
 #include "esp_netif.h"
 
@@ -18,37 +20,14 @@
 #include "freertos/task.h"
 
 #include "openthread/trel.h"
+#include "idf61_binding.h"
 
 #include "example_common_private.h"
 #include "protocol_examples_common.h"
 
-#if CONFIG_EXAMPLE_CONNECT_WIFI
-#include "esp_ot_wifi_cmd.h"
-#endif
-
 static const char *TAG = "donglem_backbone";
 
 #if CONFIG_EXAMPLE_CONNECT_ETHERNET
-/*
- * A physical Ethernet interface that participates in an L2 bridge must
- * not create its own L3/DHCP interface.
- */
-void example_ethernet_configure_netif(
-    esp_netif_inherent_config_t *config)
-{
-    if (donglem_bridge_should_start()) {
-        ESP_LOGI(TAG,
-                 "Ethernet will operate as an L2 bridge port");
-        config->flags = 0;
-    }
-}
-
-bool example_ethernet_enable_ipv6(esp_netif_t *netif)
-{
-    (void)netif;
-    return !donglem_bridge_should_start();
-}
-
 static esp_err_t configure_ethernet_ipv4(esp_netif_t *netif)
 {
     donglem_network_config_t config;
@@ -124,31 +103,51 @@ static esp_netif_t *ethernet_backbone_netif(void)
     return get_example_netif_from_desc(EXAMPLE_NETIF_DESC_ETH);
 }
 
-esp_err_t example_ethernet_pre_start(esp_netif_t *netif)
+static void link_local(void *arg, esp_event_base_t base, int32_t event, void *data)
 {
-    if (!donglem_bridge_should_start()) {
-        return configure_ethernet_ipv4(netif);
+    ESP_ERROR_CHECK_WITHOUT_ABORT(esp_netif_create_ip6_linklocal(arg));
+}
+
+// Own the single permanent EMAC. No blocking example_connect or SDK hooks.
+esp_err_t donglem_ethernet_start(void)
+{
+    esp_eth_handle_t *handles = NULL;
+    uint8_t count = 0;
+    ESP_RETURN_ON_ERROR(ethernet_init_all(&handles, &count), TAG, "EMAC init");
+    ESP_RETURN_ON_FALSE(count == 1, ESP_ERR_INVALID_STATE, TAG, "Expected one EMAC");
+    esp_eth_handle_t eth = handles[0];
+    free(handles);
+    const bool bridge = donglem_bridge_should_start();
+    esp_netif_inherent_config_t cfg = ESP_NETIF_INHERENT_DEFAULT_ETH();
+    cfg.if_desc = EXAMPLE_NETIF_DESC_ETH;
+    cfg.route_prio = 64;
+    if (bridge) {
+        cfg.flags = 0;
     }
-
-    ESP_RETURN_ON_ERROR(
-        donglem_bridge_prepare(netif),
-        TAG,
-        "Failed to prepare Ethernet/SoftAP bridge");
-
-    esp_netif_t *br = donglem_bridge_get_netif();
-
-    if (br == NULL) {
-        return ESP_ERR_INVALID_STATE;
+    esp_netif_config_t config = {.base = &cfg, .stack = ESP_NETIF_NETSTACK_DEFAULT_ETH};
+    esp_netif_t *netif = esp_netif_new(&config);
+    ESP_RETURN_ON_FALSE(netif, ESP_ERR_NO_MEM, TAG, "Ethernet netif");
+    esp_eth_netif_glue_handle_t glue = esp_eth_new_netif_glue(eth);
+    ESP_RETURN_ON_FALSE(glue, ESP_ERR_NO_MEM, TAG, "Ethernet glue");
+    ESP_RETURN_ON_ERROR(esp_netif_attach(netif, glue), TAG, "Ethernet attach");
+    if (bridge) {
+        ESP_RETURN_ON_ERROR(donglem_bridge_prepare(netif, eth), TAG, "Prepare BR0");
+        netif = donglem_bridge_get_netif();
+        ESP_RETURN_ON_FALSE(netif, ESP_ERR_INVALID_STATE, TAG, "Missing BR0");
+    } else {
+        ESP_RETURN_ON_ERROR(esp_event_handler_register(ETH_EVENT, ETHERNET_EVENT_CONNECTED,
+                                                       link_local, netif), TAG, "Link-local handler");
     }
-
-    return configure_ethernet_ipv4(br);
+    ESP_RETURN_ON_ERROR(configure_ethernet_ipv4(netif), TAG, "Infrastructure IPv4");
+    return esp_eth_start(eth);
 }
 #endif
 
 
 static TaskHandle_t s_task = NULL;
 static esp_netif_t *s_active = NULL;
-static bool s_br_initialized = false;
+static esp_netif_t *s_bound = NULL;
+static bool s_binding_fault;
 static bool s_trel_restore_pending = false;
 
 #if CONFIG_EXAMPLE_CONNECT_ETHERNET
@@ -300,105 +299,49 @@ static void reconcile_backbone(void)
 {
     esp_netif_t *preferred = preferred_backbone();
 
-    if (preferred == s_active && s_br_initialized) {
+    // Also quiesce TREL on a cold boot with no usable infrastructure.
+    if (s_binding_fault || (preferred == s_active && (s_bound || s_trel_restore_pending))) {
         return;
     }
-
-    if (preferred == NULL && !s_br_initialized) {
+    ESP_LOGI(TAG, "Backbone transition: %s -> %s",
+             backbone_name(s_active), backbone_name(preferred));
+    if (!esp_openthread_lock_acquire(portMAX_DELAY)) {
+        ESP_LOGE(TAG, "Cannot acquire OT lock");
         return;
     }
-
-    ESP_LOGI(TAG,
-             "Backbone transition: %s -> %s",
-             backbone_name(s_active),
-             backbone_name(preferred));
-
-    esp_openthread_lock_acquire(portMAX_DELAY);
-
     otInstance *instance = esp_openthread_get_instance();
-
-    /*
-     * TREL keeps its own selected infrastructure netif.
-     *
-     * When an already-running border router changes backbone, stop TREL
-     * before tearing down the old BR. The ESP-IDF TREL platform cleanup
-     * resets its cached netif, allowing the subsequent enable to discover
-     * peers on the new backbone.
-     */
-    if (s_br_initialized && otTrelIsEnabled(instance)) {
-        ESP_LOGI(TAG, "Stopping TREL for backbone transition");
+    esp_err_t err = ESP_OK;
+    if (otTrelIsEnabled(instance)) {
         otTrelSetEnabled(instance, false);
         s_trel_restore_pending = true;
     }
 
-    if (s_br_initialized) {
-        esp_err_t err = esp_openthread_border_router_deinit();
-
-        if (err != ESP_OK) {
-            ESP_LOGE(TAG,
-                     "Border router deinit failed: %s",
-                     esp_err_to_name(err));
-
-            if (s_trel_restore_pending) {
-                ESP_LOGI(TAG, "Restoring TREL after failed BR deinit");
-                otTrelSetEnabled(instance, true);
-                s_trel_restore_pending = false;
-            }
-
-            esp_openthread_lock_release();
-            return;
-        }
-
-        s_br_initialized = false;
+    // Suspend infrastructure only. Leave the DNS workflow resident so
+    // pending queries can complete/time out without closing FDs in select.
+    if (s_active) {
+        otDnssdUpstreamQuerySetEnabled(instance, false);
         s_active = NULL;
-
-#if CONFIG_EXAMPLE_CONNECT_WIFI
-        esp_ot_wifi_border_router_init_flag_set(false);
-#endif
+        if (otBorderRoutingSetEnabled(instance, false) != OT_ERROR_NONE) {
+            err = ESP_FAIL;
+            goto fault;
+        }
+        err = nat64_remove_all_sessions();
+        if (err != ESP_OK) {
+            goto fault;
+        }
     }
-
-    /*
-     * No usable infrastructure interface.
-     *
-     * Deliberately leave Thread itself running. If TREL was stopped during
-     * teardown, leave it stopped until a usable backbone comes back.
-     */
-    if (preferred == NULL) {
-        ESP_LOGW(TAG,
-                 "No usable backbone; Thread remains active locally");
+    if (!preferred) {
+        ESP_LOGI(TAG, "No backbone, local Thread remains enabled");
         esp_openthread_lock_release();
         return;
     }
-
-    /*
-     * ESP-IDF 5.5.4 implementation note:
-     *
-     * The public API documents set_backbone_netif() as pre-OT-init.
-     * In this IDF version the function only replaces the stored netif
-     * pointer, while BR deinit tears down the old infra interface.
-     *
-     * We therefore switch only between a complete BR deinit/init pair.
-     */
-    esp_openthread_set_backbone_netif(preferred);
-
-    esp_err_t err = esp_openthread_border_router_init();
-
+    err = bind_infrastructure(instance, preferred, s_bound);
     if (err != ESP_OK) {
-        ESP_LOGE(TAG,
-                 "Border router init on %s failed: %s",
-                 backbone_name(preferred),
-                 esp_err_to_name(err));
-
-        esp_openthread_lock_release();
-        return;
+        goto fault;
     }
-
+    s_bound = preferred;
+    otDnssdUpstreamQuerySetEnabled(instance, true);
     s_active = preferred;
-    s_br_initialized = true;
-
-#if CONFIG_EXAMPLE_CONNECT_WIFI
-    esp_ot_wifi_border_router_init_flag_set(true);
-#endif
 
     ESP_LOGI(TAG,
              "OpenThread backbone is now %s",
@@ -412,6 +355,14 @@ static void reconcile_backbone(void)
         s_trel_restore_pending = false;
     }
 
+    esp_openthread_lock_release();
+    return;
+
+fault:
+    // The private port has no transactional rollback on partial init.
+    // Do not call init twice or destroy a running Thread instance.
+    s_binding_fault = true;
+    ESP_LOGE(TAG, "Backbone binding failed (%s), restart required", esp_err_to_name(err));
     esp_openthread_lock_release();
 }
 
