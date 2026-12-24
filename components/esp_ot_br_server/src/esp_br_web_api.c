@@ -316,6 +316,17 @@ void handle_ot_resource_node_set_dataset_request(const cJSON *request, cJSON *lo
     esp_openthread_lock_acquire(portMAX_DELAY);
     otInstance *ins = esp_openthread_get_instance();
 
+    bool isTlv = (strcmp(content_format, ESP_OT_REST_CONTENT_TYPE_PLAIN) == 0);
+    if (isTlv) {
+        char *data = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(request, "DatasetData"));
+        size_t length = data ? strlen(data) : 0;
+        ESP_GOTO_ON_FALSE(length && length % 2 == 0 && length <= OT_OPERATIONAL_DATASET_MAX_LENGTH * 2,
+                          OT_ERROR_INVALID_ARGS, exit, API_TAG, "Invalid DatasetTlvs length");
+        datasetUpdateTlvs.mLength = length / 2;
+        ESP_GOTO_ON_FALSE(string_to_hex(data, datasetUpdateTlvs.mTlvs, datasetUpdateTlvs.mLength) == ESP_OK,
+                          OT_ERROR_INVALID_ARGS, exit, API_TAG, "Invalid DatasetTlvs");
+    }
+
     if (strcmp(dataset_type, ESP_OT_DATASET_TYPE_ACTIVE) == 0) {
         ESP_GOTO_ON_FALSE(otThreadGetDeviceRole(ins) == OT_DEVICE_ROLE_DISABLED, OT_ERROR_INVALID_STATE, exit, API_TAG,
                           "Invalid State");
@@ -337,15 +348,7 @@ void handle_ot_resource_node_set_dataset_request(const cJSON *request, cJSON *lo
         ret = OT_ERROR_NONE;
     }
 
-    bool isTlv = (strcmp(content_format, ESP_OT_REST_CONTENT_TYPE_PLAIN) == 0);
-
     if (isTlv) {
-        char *datasetTlvsStr = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(request, "DatasetData"));
-        ESP_GOTO_ON_FALSE(datasetTlvsStr && strlen(datasetTlvsStr) <= OT_OPERATIONAL_DATASET_MAX_LENGTH * 2,
-                          OT_ERROR_INVALID_ARGS, exit, API_TAG, "Invalid DatasetTlvs");
-        ESP_GOTO_ON_FALSE(string_to_hex(datasetTlvsStr, datasetUpdateTlvs.mTlvs, strlen(datasetTlvsStr) / 2) == ESP_OK,
-                          OT_ERROR_INVALID_ARGS, exit, API_TAG, "Invalid DatasetTlvs");
-        datasetUpdateTlvs.mLength = strlen(datasetTlvsStr) / 2;
         ERROR_EXIT(otDatasetParseTlvs(&datasetUpdateTlvs, &dataset), exit, API_TAG, "Invalid DatasetTlvs");
         ERROR_EXIT(otDatasetUpdateTlvs(&dataset, &datasetTlvs), exit, API_TAG, "Cannot update DatasetTlvs");
     } else {
