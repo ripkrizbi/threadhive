@@ -8,6 +8,7 @@
 
 #include "cJSON.h"
 #include "esp_br_web.h"
+#include "esp_br_dataset.h"
 #include "esp_br_web_api.h"
 #include "esp_br_web_base.h"
 #include "esp_check.h"
@@ -301,7 +302,7 @@ exit:
 void handle_ot_resource_node_set_dataset_request(const cJSON *request, cJSON *log)
 {
     uint16_t errcode = 200;
-    otOperationalDataset dataset;
+    otOperationalDataset dataset = {0};
     otOperationalDatasetTlvs datasetTlvs;
     otOperationalDatasetTlvs datasetUpdateTlvs;
     otError ret = OT_ERROR_NONE;
@@ -318,13 +319,16 @@ void handle_ot_resource_node_set_dataset_request(const cJSON *request, cJSON *lo
     if (strcmp(dataset_type, ESP_OT_DATASET_TYPE_ACTIVE) == 0) {
         ESP_GOTO_ON_FALSE(otThreadGetDeviceRole(ins) == OT_DEVICE_ROLE_DISABLED, OT_ERROR_INVALID_STATE, exit, API_TAG,
                           "Invalid State");
-        ret = otDatasetGetActiveTlvs(ins, &datasetTlvs);
+        ret = esp_br_read_active_dataset(ins, &datasetTlvs);
     } else if (strcmp(dataset_type, ESP_OT_DATASET_TYPE_PENDING) == 0) {
         ret = otDatasetGetPendingTlvs(ins, &datasetTlvs);
     } else {
         ESP_GOTO_ON_FALSE(false, OT_ERROR_FAILED, exit, API_TAG, "Invalid Dataset Type");
     }
 
+    if (ret != OT_ERROR_NONE && ret != OT_ERROR_NOT_FOUND) {
+        goto exit;
+    }
     if (ret == OT_ERROR_NOT_FOUND) {
         ESP_GOTO_ON_FALSE(otDatasetCreateNewNetwork(ins, &dataset) == OT_ERROR_NONE, OT_ERROR_FAILED, exit, API_TAG,
                           "Cannot create a new dataset");
@@ -703,6 +707,18 @@ otError handle_openthread_join_network_request(const cJSON *request, cJSON *log)
         ESP_RETURN_ON_FALSE(list, OT_ERROR_INVALID_STATE, API_TAG, "Cannot find network, try against");
 
         esp_openthread_lock_acquire(portMAX_DELAY);
+
+        // A scan supplies only channel, PAN ID and key. Never replace
+        // existing settings, even if the device is detached or disabled.
+        otOperationalDatasetTlvs active;
+        otError read_error = esp_br_read_active_dataset(ins, &active);
+        if (read_error != OT_ERROR_NOT_FOUND) {
+            esp_openthread_lock_release();
+            cJSON_SetValuestring(log, read_error == OT_ERROR_NONE
+                ? "Join blocked: active dataset exists. Use full dataset recovery."
+                : "Join blocked: cannot verify active dataset storage.");
+            return read_error == OT_ERROR_NONE ? OT_ERROR_INVALID_STATE : read_error;
+        }
 
         ERROR_EXIT(otThreadSetEnabled(ins, false), exit, API_TAG, "Failed to stop Thread");
         ERROR_EXIT(otIp6SetEnabled(ins, false), exit, API_TAG, "Failed to set ifconfig down");

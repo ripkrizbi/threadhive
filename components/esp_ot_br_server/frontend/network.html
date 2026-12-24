@@ -59,7 +59,7 @@
                 <div class="form-group">
                     <label class="form-label">Network Key * (32 hex chars)</label>
                     <div class="input-toggle-wrap">
-                        <input class="form-input" name="networkKey" type="password" value="00112233445566778899aabbccddeeff" required>
+                        <input class="form-input" name="networkKey" type="password" autocomplete="new-password" pattern="[0-9A-Fa-f]{32}" required>
                         <button type="button" class="toggle-vis" onclick="toggleVis(this)" title="Show/Hide">&#x1F441;</button>
                     </div>
                 </div>
@@ -84,7 +84,7 @@
                         </div>
                         <div class="form-group">
                             <label class="form-label">Passphrase</label>
-                            <input class="form-input" name="passphrase" type="text" value="j01Nme">
+                            <input class="form-input" name="passphrase" type="password" autocomplete="new-password">
                         </div>
                     </div>
                     <div class="form-group">
@@ -123,13 +123,13 @@
             <div class="form-group" id="joinKeyGroup">
                 <label class="form-label">Network Key (32 hex chars)</label>
                 <div class="input-toggle-wrap">
-                    <input class="form-input" name="networkKey" type="password" value="00112233445566778899aabbccddeeff">
+                    <input class="form-input" name="networkKey" type="password" autocomplete="new-password" pattern="[0-9A-Fa-f]{32}" required>
                     <button type="button" class="toggle-vis" onclick="toggleVis(this)" title="Show/Hide">&#x1F441;</button>
                 </div>
             </div>
             <div class="form-group hidden" id="joinPskdGroup">
                 <label class="form-label">PSKd</label>
-                <input class="form-input" name="pskd" type="text" placeholder="Enter PSKd">
+                <input class="form-input" name="pskd" type="password" autocomplete="new-password" disabled required placeholder="Enter PSKd">
             </div>
             <div class="modal-actions">
                 <button type="button" class="btn btn-secondary" onclick="closeJoinModal()">Cancel</button>
@@ -248,6 +248,8 @@ function scanNetworks() {
 
 /* ──── Join ──── */
 function openJoinModal(idx) {
+    document.getElementById('joinForm').reset();
+    toggleCredType();
     document.getElementById('joinIndex').value = idx;
     document.getElementById('joinModal').classList.add('active');
 }
@@ -258,18 +260,22 @@ function closeJoinModal() {
 
 function toggleCredType() {
     var v = document.getElementById('joinCredType').value;
+    var form = document.getElementById('joinForm');
+    form.networkKey.disabled = v !== 'networkKeyType';
+    form.pskd.disabled = v !== 'pskdType';
     document.getElementById('joinKeyGroup').className = v === 'networkKeyType' ? 'form-group' : 'form-group hidden';
     document.getElementById('joinPskdGroup').className = v === 'pskdType' ? 'form-group' : 'form-group hidden';
 }
 
 function submitJoin() {
     var form = document.getElementById('joinForm');
+    if (!form.reportValidity()) return;
     var data = {
         index: parseInt(document.getElementById('joinIndex').value),
-        credentialType: form.credentialType.value,
-        networkKey: form.networkKey.value,
-        pskd: form.pskd.value || ''
+        credentialType: form.credentialType.value
     };
+    if (data.credentialType === 'networkKeyType') data.networkKey = form.networkKey.value;
+    else data.pskd = form.pskd.value;
     closeJoinModal();
     showBlockingOverlay('Joining Thread Network', 'Submitting join request...');
 
@@ -318,6 +324,7 @@ function pollJoinState() {
 /* ──── Form Network ──── */
 function formNetwork() {
     var form = document.getElementById('formNet');
+    if (!form.reportValidity()) return;
     var data = {
         networkName: form.networkName.value,
         networkKey: form.networkKey.value,

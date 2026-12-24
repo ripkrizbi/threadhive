@@ -464,7 +464,6 @@ static esp_err_t httpd_send_packet(httpd_req_t *req, cJSON *root)
     ESP_RETURN_ON_FALSE(root, ESP_FAIL, WEB_TAG, "Invalid Argument");
     char *packet = cJSON_PrintUnformatted(root);
     ESP_RETURN_ON_FALSE(packet, ESP_FAIL, WEB_TAG, "Invalid Packet");
-    ESP_LOGD(WEB_TAG, "Properties: %s\r\n", packet);
     ESP_RETURN_ON_FALSE(packet, ESP_FAIL, WEB_TAG, "Invalid Pesponse");
     ESP_GOTO_ON_ERROR(httpd_resp_set_type(req, ESP_OT_REST_CONTENT_TYPE_JSON), exit, WEB_TAG,
                       "Failed to set http type");
@@ -478,7 +477,6 @@ static esp_err_t httpd_send_plain_text(httpd_req_t *req, char *str)
 {
     esp_err_t ret = ESP_OK;
     ESP_RETURN_ON_FALSE(str, ESP_FAIL, WEB_TAG, "Invalid plain text");
-    ESP_LOGD(WEB_TAG, "Properties: %s\r\n", str);
     ESP_GOTO_ON_ERROR(httpd_resp_set_type(req, ESP_OT_REST_CONTENT_TYPE_PLAIN), exit, WEB_TAG,
                       "Failed to set http type");
     ESP_GOTO_ON_ERROR(httpd_resp_sendstr(req, str), exit, WEB_TAG, "Failed to send http respond");

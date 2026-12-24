@@ -55,7 +55,7 @@ esp_err_t string_to_hex(char str[], uint8_t hex[], size_t size)
 {
     if (!str || strlen(str) != size * 2)
         return ESP_FAIL;
-    for (int i = 0, j = 0; j < size; i += 2, j++) {
+    for (size_t i = 0, j = 0; j < size; i += 2, j++) {
         hex[j] = 0;
         if (str[i] >= '0' && str[i] <= '9')
             hex[j] = (str[i] - '0') << 4;
@@ -311,10 +311,10 @@ esp_err_t network_formation_param_json_convert2_struct(const cJSON *root, cJSON 
         memcpy(param->on_mesh_prefix, temp->valuestring, strlen(temp->valuestring) + 1);
     }
 
-    if (!(temp = cJSON_GetObjectItem(root, "networkKey")) || strlen(temp->valuestring) != OT_NETWORK_KEY_SIZE * 2 ||
+    if (!cJSON_IsString(temp = cJSON_GetObjectItem(root, "networkKey")) ||
         string_to_hex(temp->valuestring, param->network_key.m8, OT_NETWORK_KEY_SIZE)) {
-        ESP_LOGW(BASE_TAG, "Error: Network Key requires 32 bytes");
-        cJSON_SetValuestring(log, "Error: Network Key requires 32 bytes");
+        ESP_LOGW(BASE_TAG, "Error: Network key requires 32 hexadecimal characters");
+        cJSON_SetValuestring(log, "Error: Network key requires 32 hexadecimal characters");
         return ESP_ERR_INVALID_ARG;
     }
 
@@ -349,7 +349,7 @@ esp_err_t network_join_param_json_convert2_struct(const cJSON *root, cJSON *log,
 {
     cJSON *temp = cJSON_GetObjectItem(root, "index");
     ESP_RETURN_ON_FALSE(log, OT_ERROR_INVALID_ARGS, BASE_TAG, "Invalid argument");
-    if ((temp) && temp->valueint >= 0) {
+    if (cJSON_IsNumber(temp) && temp->valueint >= 0 && temp->valuedouble == temp->valueint) {
         param->index = temp->valueint;
     } else {
         ESP_LOGW(BASE_TAG, "Error: Invalid Index");
@@ -357,32 +357,25 @@ esp_err_t network_join_param_json_convert2_struct(const cJSON *root, cJSON *log,
         return ESP_ERR_INVALID_ARG;
     }
 
-    temp = cJSON_GetObjectItem(root, "credentialType");
-    if (temp && temp->valuestring && strlen(temp->valuestring) < sizeof(param->credentialType)) {
-        memcpy(param->credentialType, temp->valuestring, strlen(temp->valuestring) + 1);
+    const char *type = cJSON_GetStringValue(cJSON_GetObjectItem(root, "credentialType"));
+    if (type && strcmp(type, CREDENTIAL_TYPE_NETWORK_KEY) == 0) {
+        char *key = cJSON_GetStringValue(cJSON_GetObjectItem(root, "networkKey"));
+        if (string_to_hex(key, param->networkKey.m8, OT_NETWORK_KEY_SIZE) != ESP_OK) {
+            cJSON_SetValuestring(log, "Network key must contain exactly 32 hexadecimal characters");
+            return ESP_ERR_INVALID_ARG;
+        }
+    } else if (type && strcmp(type, CREDENTIAL_TYPE_PSKD) == 0) {
+        const char *pskd = cJSON_GetStringValue(cJSON_GetObjectItem(root, "pskd"));
+        if (!pskd || !*pskd || strlen(pskd) >= sizeof(param->pskd)) {
+            cJSON_SetValuestring(log, "Invalid PSKd");
+            return ESP_ERR_INVALID_ARG;
+        }
+        memcpy(param->pskd, pskd, strlen(pskd) + 1);
     } else {
-        ESP_LOGW(BASE_TAG, "Error: Invalid Credential Type");
-        cJSON_SetValuestring(log, "Error: Invalid Credential Type");
+        cJSON_SetValuestring(log, "Invalid credential type");
         return ESP_ERR_INVALID_ARG;
     }
-
-    temp = cJSON_GetObjectItem(root, "networkKey");
-    if (temp && temp->valuestring && strlen(temp->valuestring) == OT_NETWORK_KEY_SIZE * 2) {
-        string_to_hex(temp->valuestring, param->networkKey.m8, OT_NETWORK_KEY_SIZE);
-    } else {
-        ESP_LOGW(BASE_TAG, "Error: Invalid Network Key");
-        cJSON_SetValuestring(log, "Error: Invalid Network Key");
-        return ESP_ERR_INVALID_ARG;
-    }
-
-    temp = cJSON_GetObjectItem(root, "pskd");
-    if (temp && temp->valuestring && strlen(temp->valuestring) + 1 < NETWORK_PSKD_MAX_SIZE) {
-        memcpy(param->pskd, temp->valuestring, strlen(temp->valuestring) + 1);
-    } else {
-        ESP_LOGW(BASE_TAG, "Error: Invalid PSKd");
-        cJSON_SetValuestring(log, "Error: Invalid PSKd");
-        return ESP_ERR_INVALID_ARG;
-    }
+    memcpy(param->credentialType, type, strlen(type) + 1);
 
     temp = cJSON_GetObjectItem(root, "prefix");
     if (temp && temp->valuestring && strlen(temp->valuestring) > 0 &&
