@@ -242,6 +242,10 @@ void launch_openthread_border_router(const esp_openthread_config_t *config,
     OT_UNUSED_VARIABLE(update_config);
 #endif
 
+#if CONFIG_OPENTHREAD_BR_AUTO_START
+    // Creating the instance reads the dataset, which can assert on a half-saved one.
+    esp_br_dataset_prepare_recovery();
+#endif
     ESP_ERROR_CHECK(esp_openthread_start(config));
 
 #if CONFIG_OPENTHREAD_CLI_WIFI && CONFIG_OPENTHREAD_BR_AUTO_START

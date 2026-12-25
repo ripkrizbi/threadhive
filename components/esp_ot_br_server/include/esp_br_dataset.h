@@ -60,6 +60,10 @@ otError esp_br_dataset_apply(otInstance *instance,
 // Dataset replaced by the last committed change. INVALID_STATE means an unfinished change awaits a reboot.
 otError esp_br_dataset_previous(otOperationalDatasetTlvs *tlvs);
 
+// Make an interrupted change safe for OpenThread to read. Uses only NVS. Call
+// after NVS is ready and before the OpenThread instance is created.
+void esp_br_dataset_prepare_recovery(void);
+
 // Undo a change interrupted by a reset. Call before Thread starts.
 otError esp_br_dataset_recover(otInstance *instance);
 

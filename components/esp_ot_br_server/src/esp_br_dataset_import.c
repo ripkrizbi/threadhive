@@ -12,6 +12,12 @@
  * then writes the remaining TLVs. The blob therefore keeps the complete prior
  * dataset, including both keys.
  *
+ * A reset between the two imports leaves the old TLVs with only one key. While
+ * the instance is created, OpenThread reads that record, imports both keys
+ * again and asserts because one exists, on every boot. The unfinished record is
+ * therefore erased before the instance is created. It stays absent until the
+ * restore has imported both keys, so an interrupted restore can be repeated.
+ *
  * The blob lives in the OpenThread settings namespace so that every settings
  * wipe, including the CLI factory reset, also removes it. Its key cannot match
  * the "OTxxyy" pattern used by the settings port.
@@ -27,6 +33,7 @@
 #include "openthread/instance.h"
 #include "openthread/ip6.h"
 #include "openthread/link.h"
+#include "openthread/platform/settings.h"
 #include "openthread/thread.h"
 #include "psa/crypto.h"
 
@@ -285,6 +292,30 @@ static otError txn_restore(otInstance *instance, const txn_t *txn)
         }
     }
     return txn_store(NULL) == ESP_OK ? OT_ERROR_NONE : OT_ERROR_FAILED;
+}
+
+void esp_br_dataset_prepare_recovery(void)
+{
+    nvs_handle_t handle;
+    char key[7]; // As written by otPlatSettingsSet; see esp_br_read_active_dataset().
+
+    if (txn_load(&s_txn) != ESP_OK || s_txn.state != TXN_PENDING) {
+        return;
+    }
+    snprintf(key, sizeof(key), "OT%02x00", (unsigned)OT_SETTINGS_KEY_ACTIVE_DATASET);
+    esp_err_t status = nvs_open(TXN_NAMESPACE, NVS_READWRITE, &handle);
+    if (status == ESP_OK) {
+        status = nvs_erase_key(handle, key);
+        if (status == ESP_OK) {
+            status = nvs_commit(handle);
+        }
+        nvs_close(handle);
+    }
+    // On failure continue: only one of the interrupted states is unsafe, and the
+    // reset it causes repeats this step.
+    if (status != ESP_OK && status != ESP_ERR_NVS_NOT_FOUND) {
+        ESP_LOGE(DATASET_TAG, "Unfinished dataset could not be removed (%d)", status);
+    }
 }
 
 otError esp_br_dataset_recover(otInstance *instance)
