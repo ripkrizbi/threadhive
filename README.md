@@ -7,7 +7,7 @@ ThreadHive is experimental firmware that turns the **SONOFF Dongle-M** into a st
 
 ## Origins and thanks
 
-ThreadHive owes a great deal to **[Scoobler's standalone OTBR firmware for the SONOFF Dongle-M](https://github.com/Scoobler/esp-thread-br-sonoff-donglem)**. Scoobler's pioneering work showed that this small device can be a complete Thread border router in its own right, and it was an important inspiration for this project. If you want Dongle-M firmware with releases, a web flasher and documentation today, start there.
+ThreadHive owes a great deal to **[Scoobler's standalone OTBR firmware for the SONOFF Dongle-M](https://github.com/Scoobler/esp-thread-br-sonoff-donglem)**. Scoobler's pioneering work showed that this small device can be a complete Thread border router in its own right, and it was an important inspiration for this project. ThreadHive's RGB LED driver is adapted from Scoobler's code. If you want Dongle-M firmware with releases, a web flasher and documentation today, start there.
 
 ThreadHive began as an exploration of complementary questions: how Thread can keep running when the backbone disappears, how stable TREL is, and how border routers can recover on their own. The projects are meant to complement each other, not compete.
 
@@ -141,7 +141,7 @@ ThreadHive is a derivative of Espressif's [ESP Thread Border Router SDK](https:/
 | [ESP-IDF](https://github.com/espressif/esp-idf) | SDK, obtained separately. `patches/` contains changes to it (Apache-2.0) and to its copy of [lwIP](https://savannah.nongnu.org/projects/lwip/) (BSD-3-Clause) |
 | [Espressif mDNS](https://github.com/espressif/esp-protocols) | Component version 1.16.1, included with [one correction](patches/README.md#mdns-component) (Apache-2.0) |
 | [OpenThread](https://github.com/openthread/openthread) | Thread implementation, obtained with ESP-IDF (BSD-3-Clause) |
-| [Scoobler's Dongle-M firmware](https://github.com/Scoobler/esp-thread-br-sonoff-donglem) | Inspiration, and a parallel derivative of the same Espressif SDK (Apache-2.0). The LED driver uses the same pins and nearly the same PWM settings as Scoobler's, which is gratefully credited |
+| [Scoobler's Dongle-M firmware](https://github.com/Scoobler/esp-thread-br-sonoff-donglem) | Inspiration, and a parallel derivative of the same Espressif SDK (Apache-2.0). [The LED driver](examples/basic_thread_border_router/components/donglem_led/donglem_led.c) is adapted from Scoobler's code (Apache-2.0, partly marked CC0-1.0) |
 
 The repository is licensed under the [Apache License 2.0](LICENSE). Files with their own notices keep them.
 

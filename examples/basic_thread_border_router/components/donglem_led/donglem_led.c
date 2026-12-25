@@ -1,19 +1,19 @@
+/*
+ * SPDX-License-Identifier: Apache-2.0
+ *
+ * PWM driver for the active-high RGB LED of the SONOFF Dongle-M, adapted from
+ * https://github.com/Scoobler/esp-thread-br-sonoff-donglem (Apache-2.0).
+ * Inferred source revisions; parts of this file match each of them:
+ *   ab01ac01b60415be3a92ef7f0273f90c04c7866f led_status.c (2026-01-20)
+ *   7c79d932aafd22b77b88eafbe6b57dabb64a9103 dongle_m_led.c (2026-09-06, marked CC0-1.0)
+ * Changed for ThreadHive: errors returned to the caller; no status colours or task.
+ */
 #include "donglem_led.h"
 
 #include "driver/ledc.h"
 #include "esp_check.h"
 
 #define TAG "donglem_led"
-
-/*
- * SONOFF Dongle-M RGB LED
- *
- * Red   = GPIO4
- * Green = GPIO14
- * Blue  = GPIO2
- *
- * LED channels are active HIGH.
- */
 
 #define LED_GPIO_RED    4
 #define LED_GPIO_GREEN  14
