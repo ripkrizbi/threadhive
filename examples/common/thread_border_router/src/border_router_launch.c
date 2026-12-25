@@ -7,7 +7,7 @@
 
 #include "border_router_launch.h"
 
-#include <assert.h>
+#include "esp_br_dataset.h"
 #include <stdio.h>
 #include <string.h>
 
@@ -65,29 +65,28 @@ void tcp_cli_start(void);
 #define TAG "esp_ot_br"
 
 #if CONFIG_OPENTHREAD_BR_AUTO_START
-static void ot_br_init(void *ctx)
+// Called with the OT lock held. Keep infrastructure available for recovery.
+static void start_thread_from_settings(void)
 {
-    ESP_ERROR_CHECK(donglem_bridge_configure());
-
-    /*
-     * Start Thread independently of infrastructure availability.
-     * donglem_backbone will manage border-routing
-     * services whenever a usable backbone appears.
-     */
-    esp_openthread_lock_acquire(portMAX_DELAY);
-
     otOperationalDatasetTlvs dataset;
     otError error =
-        otDatasetGetActiveTlvs(esp_openthread_get_instance(), &dataset);
+        esp_br_read_active_dataset(esp_openthread_get_instance(), &dataset);
 
-    if (error != OT_ERROR_NONE) {
+    if (error != OT_ERROR_NONE && error != OT_ERROR_NOT_FOUND) {
+        ESP_LOGE(TAG, "Active dataset read failed (%d); Thread startup deferred", error);
+        return;
+    }
+    if (error == OT_ERROR_NOT_FOUND) {
         otOperationalDataset new_dataset;
 
         error = otDatasetCreateNewNetwork(
             esp_openthread_get_instance(),
             &new_dataset);
 
-        assert(error == OT_ERROR_NONE);
+        if (error != OT_ERROR_NONE) {
+            ESP_LOGE(TAG, "Dataset creation failed (%d)", error);
+            return;
+        }
 
         uint8_t mac[6];
 
@@ -112,8 +111,23 @@ static void ot_br_init(void *ctx)
         ESP_LOGI(TAG, "Created new random Thread dataset");
     }
 
-    ESP_ERROR_CHECK(esp_openthread_auto_start(&dataset));
+    if (esp_openthread_auto_start(&dataset) != ESP_OK) {
+        ESP_LOGE(TAG, "Thread auto-start failed");
+    }
+}
 
+static void ot_br_init(void *ctx)
+{
+    ESP_ERROR_CHECK(donglem_bridge_configure());
+
+    /*
+     * Start Thread independently of infrastructure availability.
+     * donglem_backbone will initialise/deinitialise border-routing
+     * services whenever a usable backbone appears.
+     */
+    esp_openthread_lock_acquire(portMAX_DELAY);
+
+    start_thread_from_settings();
     esp_openthread_lock_release();
 
     ESP_ERROR_CHECK(donglem_backbone_init());
