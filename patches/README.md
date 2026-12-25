@@ -15,6 +15,10 @@ The second patch works around [esp-idf #19064](https://github.com/espressif/esp-
 
 Compile-time assertions stop the build if the layout changes. `tests/` holds the regression tests; see [testing](../docs/TESTING.md).
 
+## mDNS component
+
+`espressif__mdns-1.16.1-known-answers.patch` corrects [TREL peer recovery](../docs/trel-recovery.md). It is **already applied** to the copy of Espressif's mDNS 1.16.1 in `examples/basic_thread_border_router/components/espressif__mdns`, so there is nothing to do. It changes `mdns_browser.c`, `mdns_cache.c` and `private_include/mdns_private.h`; all other files are as released.
+
 ## Historical: ESP-IDF v5.5.4
 
 Used by commits before the 6.1.1 migration, on base commit `735507283d5b2f9fb363a1901172dbd9e847945d`. Not needed for current builds.
@@ -25,4 +29,4 @@ Used by commits before the 6.1.1 migration, on base commit `735507283d5b2f9fb363
 
 ## Licensing
 
-The patches change ESP-IDF (Apache-2.0) and its copy of lwIP (BSD-3-Clause). Each change is under the licence of the file it modifies.
+The patches change ESP-IDF and Espressif's mDNS component (both Apache-2.0), and ESP-IDF's copy of lwIP (BSD-3-Clause). Each change is under the licence of the file it modifies.

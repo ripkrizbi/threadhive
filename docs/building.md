@@ -23,7 +23,7 @@ git -C "$IDF_PATH" apply "$PWD"/patches/esp-idf-v6.1.1-*.patch
 tools/build_threadhive_611.sh "$base/build"
 ```
 
-The script fixes the version and timestamp, checks the chip configuration and structure layouts, and writes a 16 MB image. Wi-Fi credentials are set at runtime, not in the build. Run the [tests](TESTING.md) afterwards.
+The script fixes the version and timestamp, checks the chip configuration, the structure layouts and that the corrected mDNS component was used, and writes a 16 MB image. Wi-Fi credentials are set at runtime, not in the build. Run the [tests](TESTING.md) afterwards.
 
 ## Before installing
 

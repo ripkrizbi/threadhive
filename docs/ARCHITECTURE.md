@@ -79,7 +79,7 @@ it stops TREL and suspends border routing. When a backbone is available again
 it binds the services to it. Local Thread remains active throughout. The SDK
 patch restricts TREL discovery to the selected interface.
 See [backbone lifecycle](backbone-lifecycle.md) and
-[TREL recovery](trel-recovery.md), which describes a known fault.
+[TREL recovery](trel-recovery.md), which describes a corrected mDNS fault.
 
 ## ABI and management
 

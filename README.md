@@ -63,17 +63,17 @@ All border routers share one Thread operational dataset. Inside the Dongle-M, a 
 | **Hardware** | Observed on real Dongle-M units, within the limits stated |
 | **Host-tested** | Implemented and covered by tests on a PC, not confirmed on hardware |
 | **Planned** | Not finished or not started |
-| **Partial**, **Known fault** | Explained in the row |
+| **Partial** | Explained in the row |
 
 | Function | Status | Notes |
 | --- | --- | --- |
 | Thread starts and stays up without a backbone | **Hardware** | Started offline, then stayed attached through three cable cycles |
-| Ethernet loss and return without restarting Thread | **Hardware** | Border routing resumes. TREL recovery is a separate matter, below |
+| Ethernet loss and return without restarting Thread | **Hardware** | Border routing resumes |
 | Live switching between Ethernet and Wi-Fi | **Host-tested** | Relies on [private ESP-IDF interfaces](docs/backbone-lifecycle.md); needs hardware qualification |
 | Backbone Router (BBR) and NAT64 around backbone loss | **Hardware** | Withdrawn on loss, restored on return, coordinated between two units. End-to-end multicast and NAT64 traffic is untested |
 | Thread traffic over TREL | **Hardware** | Two units: about 30 ms round trip with TREL, 90 ms without. They were also in radio range |
 | TREL between areas with no radio path | **Planned** | The main goal; not yet tested |
-| **TREL recovery after an Ethernet interruption** | **Known fault** | Peers can stay missing for many minutes. [Under investigation](docs/trel-recovery.md) |
+| TREL recovery after an Ethernet interruption | **Hardware** | Four of four trials recovered within 150 ms, after a [correction to the mDNS component](docs/trel-recovery.md). Few trials, always within radio range |
 | Replacing, restoring and keeping a Thread dataset | **Hardware** | [Validated before writing](docs/dataset-provisioning.md), with a stored copy for rollback |
 | Dataset recovery after power loss during a write | **Host-tested** | 974 simulated power cuts |
 | Transparent Ethernet to Wi-Fi access point bridge | **Partial** | Forwarded LAN DHCP and internet traffic in an earlier ESP-IDF 5.5.4 build, with HTTP stability problems. Host-tested only on the current version |
@@ -95,7 +95,7 @@ Details are in [Home Assistant](docs/home-assistant.md).
 
 ## Current limitations
 
-- **TREL peers may not come back** after an Ethernet interruption. Restarting the border router restores them, but that is not an acceptable solution. A simulation reproduces the symptom and points to stale mDNS records; hardware confirmation is pending.
+- **Resilience is not qualified.** TREL has not been tested as the only path between units, or with a break between two switches. Radio fallback failed once in the trials, for an unknown reason.
 - **Management is open.** The web interface, REST API and the OpenThread command line on TCP port 2323 have no authentication or encryption. The standard dataset API returns full credentials.
 - **Stored credentials are not encrypted**, including the copy kept for dataset rollback.
 - **A mismatched radio firmware can cause a boot loop.**
@@ -110,7 +110,7 @@ The [roadmap](docs/ROADMAP.md) lists what comes next.
 | --- | --- |
 | Design | [Architecture](docs/ARCHITECTURE.md) |
 | Keeping Thread alive through backbone loss; multicast, BBR and NAT64 | [Backbone lifecycle](docs/backbone-lifecycle.md) and [`donglem_backbone`](examples/basic_thread_border_router/components/donglem_backbone) |
-| The TREL fault and a reproduction that needs no hardware | [TREL recovery](docs/trel-recovery.md) and [`tests/trel_recovery`](tests/trel_recovery) |
+| The TREL recovery fix, its evidence and a reproduction that needs no hardware | [TREL recovery](docs/trel-recovery.md) and [`tests/trel_recovery`](tests/trel_recovery) |
 | Safe dataset changes | [Dataset provisioning](docs/dataset-provisioning.md) |
 | Other Dongle-M code: bridge, LED, network settings, web interface | [Components](examples/basic_thread_border_router/components) |
 | Changes to ESP-IDF | [Patches](patches/README.md) and [dependency compatibility](docs/dependency-compatibility.md) |
@@ -127,7 +127,7 @@ ThreadHive builds with ESP-IDF 6.1.1 and the OpenThread version it includes. The
 
 ## How it is developed
 
-ThreadHive is a one-person engineering project. Its author sets the direction and requirements, makes the technical decisions, and carries out the hardware experiments and validation. AI coding and research tools assist extensively with implementation, source analysis and testing. Behind it is a considerable personal investment in source-level investigation, architectural exploration, regression testing and time at the bench.
+ThreadHive is an owner-led, AI-assisted engineering project by one person. Its author sets the direction and requirements, makes the technical decisions, and carries out the hardware experiments and validation. AI coding and research tools assist extensively with implementation, source analysis and testing. Behind it is a considerable personal investment in source-level investigation, architectural exploration, regression testing and time at the bench.
 
 Early development took place in a private repository. This one keeps Espressif's history and ThreadHive's implementation commits, and presents the findings as standalone documents.
 
@@ -139,6 +139,7 @@ ThreadHive is a derivative of Espressif's [ESP Thread Border Router SDK](https:/
 | --- | --- |
 | [Espressif esp-thread-br](https://github.com/espressif/esp-thread-br) | Code base this repository derives from (Apache-2.0) |
 | [ESP-IDF](https://github.com/espressif/esp-idf) | SDK, obtained separately. `patches/` contains changes to it (Apache-2.0) and to its copy of [lwIP](https://savannah.nongnu.org/projects/lwip/) (BSD-3-Clause) |
+| [Espressif mDNS](https://github.com/espressif/esp-protocols) | Component version 1.16.1, included with [one correction](patches/README.md#mdns-component) (Apache-2.0) |
 | [OpenThread](https://github.com/openthread/openthread) | Thread implementation, obtained with ESP-IDF (BSD-3-Clause) |
 | [Scoobler's Dongle-M firmware](https://github.com/Scoobler/esp-thread-br-sonoff-donglem) | Inspiration, and a parallel derivative of the same Espressif SDK (Apache-2.0). The LED driver uses the same pins and nearly the same PWM settings as Scoobler's, which is gratefully credited |
 
