@@ -354,6 +354,7 @@ typedef struct mdns_search_once_s {
     uint16_t type;
     bool unicast;
     bool use_cached_known_answers;
+    bool known_answers_need_service;
     uint8_t max_results;
     uint8_t num_results;
     char *instance;

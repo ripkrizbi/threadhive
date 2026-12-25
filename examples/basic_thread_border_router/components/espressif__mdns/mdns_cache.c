@@ -220,6 +220,29 @@ static void expiry_schedule(mdns_cache_record_mask_t record_mask, mdns_cache_ent
     node->queued = true;
 }
 
+/**
+ * @brief Check if a cached service has fresh SRV, TXT and address records.
+ *
+ * A responder that sees its PTR record listed as a known answer does not reply, so it does not send the other records
+ * along either. Fresh means at least half of the TTL is left, as RFC 6762 Section 7.1 requires for the PTR itself.
+ */
+static bool service_cache_is_fresh(const mdns_cache_entry_t *entry, const mdns_service_cache_t *service, int64_t now_us)
+{
+    const mdns_cache_record_mask_t required = MDNS_CACHE_RECORD_SRV | MDNS_CACHE_RECORD_TXT | MDNS_CACHE_RECORD_ADDR;
+    mdns_cache_record_mask_t fresh = 0;
+
+    for (const mdns_cache_expiry_t *node = s_expiry; node; node = node->next) {
+        if (!node->queued || (node->record_mask == MDNS_CACHE_RECORD_ADDR ? node->entry != entry : node->service != service)) {
+            continue;
+        }
+        const int64_t half_ttl_us = (int64_t)expiry_get_ttl(node) * MDNS_US_PER_SEC / 2;
+        if (half_ttl_us > 0 && now_us - node->last_updated_at_us <= half_ttl_us) {
+            fresh |= node->record_mask;
+        }
+    }
+    return (fresh & required) == required;
+}
+
 void mdns_priv_cache_append_known_ptrs(mdns_tx_packet_t *packet, const mdns_search_once_t *search, int64_t now_us)
 {
     if (!packet || !search || search->type != MDNS_TYPE_PTR || !s_expiry ||
@@ -247,6 +270,9 @@ void mdns_priv_cache_append_known_ptrs(mdns_tx_packet_t *packet, const mdns_sear
         const mdns_service_cache_t *service = node->service;
         if (!mdns_utils_str_case_equal(service->service, search->service) || !mdns_utils_str_case_equal(service->proto, search->proto) ||
                 (has_subtype ? !mdns_utils_str_case_equal(node->subtype->subtype, search->subtype) : !service->ptr_present)) {
+            continue;
+        }
+        if (search->known_answers_need_service && !service_cache_is_fresh(node->entry, service, now_us)) {
             continue;
         }
         const uint32_t original_ttl = has_subtype ? node->subtype->ttl : service->ptr_ttl;

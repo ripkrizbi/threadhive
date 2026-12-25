@@ -33,6 +33,7 @@ static char s_self[16];
 static bool s_dnssd;
 static bool s_discoverer_running;
 static bool s_has_peer;
+static bool s_records_complete;
 
 /* Browse method */
 
@@ -49,7 +50,11 @@ static void on_browse_result(mdns_result_t *result)
                 peer = result->txt[i].value;
             }
         }
-        if (!addr || !peer || !strcmp(peer, s_self) || !s_discoverer_running || !result->ttl) {
+        if (peer && !strcmp(peer, s_self)) {
+            continue;
+        }
+        s_records_complete = addr && peer && result->port;
+        if (!addr || !peer || !s_discoverer_running || !result->ttl) {
             continue;
         }
         s_has_peer = true;
@@ -64,7 +69,8 @@ static bool s_got_port, s_got_txt, s_got_addr;
 
 static void update_peer(void)
 {
-    s_has_peer = s_has_peer || (s_got_port && s_got_txt && s_got_addr);
+    s_records_complete = s_got_port && s_got_txt && s_got_addr;
+    s_has_peer = s_has_peer || s_records_complete;
 }
 
 static void on_aaaa(mdns_result_t *result, void *ctx)
@@ -199,4 +205,10 @@ void node_step(int ms)
 bool node_has_peer(void)
 {
     return s_has_peer;
+}
+
+/* The records behind the peer are still being refreshed. OpenThread keeps a peer without them. */
+bool node_records_complete(void)
+{
+    return s_records_complete;
 }

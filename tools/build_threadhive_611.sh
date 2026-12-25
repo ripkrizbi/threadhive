@@ -15,6 +15,7 @@ export SOURCE_DATE_EPOCH=1794565557
 cd "$root/examples/basic_thread_border_router"
 idf.py -B "$out" -DSDKCONFIG="$out/sdkconfig" -DIDF_TARGET=esp32 -DPROJECT_VER=threadhive-idf611 build
 python "$root/patches/tests/check_idf61.py" "$out"
+python "$root/patches/tests/test_mdns_patch.py" "$out"
 cd "$out"
 image=threadhive-611-standalone-16MiB.bin
 python -m esptool --chip esp32 merge-bin --pad-to-size 16MB -o "$image" @flash_args

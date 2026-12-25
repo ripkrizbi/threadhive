@@ -6,7 +6,9 @@
  * Two border routers, A and B, on one simulated LAN. B is interrupted.
  *
  * Usage: simulate <a.so> <b.so> <scenario> <outage seconds> <cache age offset>
- * Prints the seconds until B has a peer again. Exits 1 if there was no peer to lose.
+ * Prints the seconds until B has a peer again, then 1 if its records are still
+ * complete five minutes later, then the packets B sent since restarting TREL.
+ * Exits 1 if there was no peer to lose.
  */
 #include <dlfcn.h>
 #include <stdbool.h>
@@ -25,6 +27,7 @@ typedef struct {
     void (*receive)(uint32_t, const uint8_t *, size_t);
     void (*step)(int);
     bool (*has_peer)(void);
+    bool (*records_complete)(void);
 } node_t;
 
 typedef struct {
@@ -37,6 +40,7 @@ static node_t s_a, s_b;
 static bool s_cable = true;
 static packet_t s_queue[QUEUE];
 static int s_queued;
+static int s_sent_by_b;
 
 static void put(char to, const uint8_t *data, size_t len)
 {
@@ -59,6 +63,7 @@ static void send_from_a(const uint8_t *data, size_t len)
 
 static void send_from_b(const uint8_t *data, size_t len)
 {
+    s_sent_by_b++;
     put('a', data, len);
 }
 
@@ -86,6 +91,7 @@ static node_t load(const char *path)
         .receive = symbol(lib, "node_receive"),
         .step = symbol(lib, "node_step"),
         .has_peer = symbol(lib, "node_has_peer"),
+        .records_complete = symbol(lib, "node_records_complete"),
     };
 }
 
@@ -141,6 +147,7 @@ int main(int argc, char **argv)
         s_b.link(true);
         run(3); /* DHCP */
     }
+    s_sent_by_b = 0;
     s_b.trel(true);
 
     int waited = 0;
@@ -148,6 +155,7 @@ int main(int argc, char **argv)
         run(1);
         waited++;
     }
-    printf("%d\n", waited);
+    run(300);
+    printf("%d %d %d\n", waited, s_b.records_complete(), s_sent_by_b);
     return 0;
 }
