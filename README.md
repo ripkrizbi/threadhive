@@ -1,80 +1,147 @@
-# ESP Thread Border Router SDK
+# ThreadHive
 
-ESP-THREAD-BR is the official Espressif Thread Border Router SDK. It supports all fundamental network features to build a [Thread Border Router](https://openthread.io/guides/border-router) (BR) and integrates rich product level features for quick productization.
+ThreadHive is experimental firmware that turns the **SONOFF Dongle-M** into a standalone, Ethernet-connected Thread border router. Its focus is keeping a Thread network running, and connected between border routers, when radio coverage or the wired network is imperfect.
 
-# Software Components
+> [!WARNING]
+> **This is engineering work in progress, not production firmware.** There are no binary releases. The management interface has no authentication and can reveal Thread network credentials, so use it only on a trusted, isolated network. See [limitations](#current-limitations).
 
-![esp_br_solution](docs/images/esp-thread-border-router-solution.png)
+## Origins and thanks
 
-The SDK is built on top of [ESP-IDF](https://github.com/espressif/esp-idf) and [OpenThread](https://github.com/openthread/openthread). The BR implementation is provided as pre-built library in ESP-IDF.
+ThreadHive owes a great deal to **[Scoobler's standalone OTBR firmware for the SONOFF Dongle-M](https://github.com/Scoobler/esp-thread-br-sonoff-donglem)**. Scoobler's pioneering work showed that this small device can be a complete Thread border router in its own right, and it was an important inspiration for this project. If you want Dongle-M firmware with releases, a web flasher and documentation today, start there.
 
-# Hardware Platforms
+ThreadHive began as an exploration of complementary questions: how Thread can keep running when the backbone disappears, how stable TREL is, and how border routers can recover on their own. The projects are meant to complement each other, not compete.
 
-The hardware required for a Thread BR comprises two separate SoCs:
+The hoped-for outcome is convergence: contributing what proves useful to Scoobler's project, Espressif and OpenThread, and then following a maintained upstream firmware instead of keeping a permanent fork. This is the author's intention. No collaboration or endorsement has been agreed.
 
-* An ESP32 series SoC (ESP32, ESP32-C, ESP32-S, etc) loaded with ESP Thread BR and OpenThread Stack.
-* An ESP32-H 802.15.4 SoC loaded with OpenThread RCP.
+## Why
 
-## ESP Thread Border Router Board
+The original problem is a multi-floor home where reinforced concrete makes Thread radio links between floors unreliable. Ethernet already reaches every floor. With a border router on each one, Thread traffic can cross between floors over the cable using **TREL** (Thread Radio Encapsulation Link), while each border router serves the devices near it by radio.
 
-The [ESP Thread Border Router](https://docs.espressif.com/projects/esp-thread-br/en/latest/hardware_platforms.html) board provides an integrated module of an ESP32-S3 SoC and an ESP32-H2 RCP. A Sub-Ethernet daughter board is available if an Ethernet-based Border Router is required.
+The broader aim is to stop radio propagation from dictating the shape of a Thread network. Separate areas of coverage should act as one logical network over an existing IP backbone, even where no direct IEEE 802.15.4 path exists between them. Possible uses:
 
-![br_dev_kit](docs/images/esp-thread-border-router-board.png)
+- Multi-floor buildings with poor radio propagation between floors
+- Large buildings with gaps in Thread coverage
+- Separate buildings on a suitable shared network
+- Automation sites with Ethernet but no continuous Thread coverage
 
-The two SoCs are connected with following interfaces:
-* UART and SPI for serial communication
-* RESET and BOOT pins for RCP Update
-* 3-Wires PTA for RF coexistence
+Home Assistant is the main intended environment, providing home automation and Matter management. The border routers run on their own and should not need Home Assistant to be available. Nothing in the design is meant to be specific to Home Assistant.
 
-This board is used as the default configuration for the [Basic Thread Border Router example](examples/basic_thread_border_router).
+A second use is combining a Thread border router with a Wi-Fi access point, so that one PoE-powered device per location provides both.
 
-## M5Stack Thread Border Router
+## Architecture
 
-The [M5Stack Thread Border Router](https://shop.m5stack.com/products/m5stack-thread-border-router) is a ready-to-use Thread Border Router solution built with the [M5Stack CoreS3](https://shop.m5stack.com/products/m5stack-cores3-esp32s3-lotdevelopment-kit) (ESP32-S3) and the [ESP32-H2 Thread/Zigbee Gateway Module](https://shop.m5stack.com/products/esp32-h2-thread-zigbee-gateway-module).
+```mermaid
+flowchart TB
+    subgraph LAN["Shared Ethernet segment (same VLAN)"]
+        HA["Home Assistant<br/>Matter controller"]
+        OTBR["Home Assistant's<br/>border router"]
+        A["ThreadHive A<br/>Ethernet / PoE"]
+        B["ThreadHive B<br/>Ethernet / PoE"]
+    end
+    HA --- OTBR
+    HA --- A
+    HA --- B
+    OTBR <-. "TREL" .-> A
+    A <-. "TREL" .-> B
+    OTBR <-. "TREL" .-> B
+    A == "802.15.4 radio" ==> D1["Thread devices, area 1"]
+    B == "802.15.4 radio" ==> D2["Thread devices, area 2"]
+```
 
-![m5stack_thread_br](examples/m5stack_thread_border_router/images/M5Stack-Thread-Border-Router.png)
+*Intended deployment. Operation with no radio path at all between areas has not been tested yet.*
 
-Key features of the M5Stack Thread Border Router:
-* **Touchscreen Interface**: The M5Stack CoreS3's built-in touchscreen enables intuitive interaction for Thread network management and credential sharing.
-* **Credential Sharing**: Supports the Thread 1.4 Credential Sharing feature, allowing secure retrieval and configuration of Thread network credentials via an ephemeral key (ePSKc).
-* **Wi-Fi Configuration**: On first boot, the device starts in SoftAP mode, providing a web-based Wi-Fi configuration interface.
+All border routers share one Thread operational dataset. Inside the Dongle-M, a classic ESP32 runs OpenThread and the border router, and an EFR32MG24 acts as the Thread radio (RCP). [Architecture](docs/ARCHITECTURE.md) has the details.
 
-This board is used as the default configuration for the [M5Stack Thread Border Router example](examples/m5stack_thread_border_router).
+**What TREL needs from the network.** Border routers find each other with link-local mDNS and exchange Thread frames over IPv6 UDP. They must therefore share one Layer 2 segment that passes IPv6 and multicast. Ordinary routing between subnets or sites is not enough; separate sites would need a suitable Layer 2 extension.
 
-### Standalone Modules
+**TREL is not bridging.** TREL carries *Thread* traffic between border routers. The Ethernet to Wi-Fi bridge carries *ordinary LAN* traffic for Wi-Fi clients. They are separate features and neither depends on the other.
 
-The SDK also supports manually connecting an IEEE802.15.4-capable DevKit (e.g. ESP32-H2) RCP to an ESP32 series DevKit. Communication between RCP and SoC can be achieved using either one out of two supported serial communication protocols: UART or SPI. Please refer to the [Standalone RCP Guide](examples/basic_thread_border_router/README_standalone_RCP.md) for detailed wiring instructions. Specific instructions for the ESP32-P4 can be found [here](examples/basic_thread_border_router/README_esp32p4.md).
+## Status
 
-Recommended main processor and RCP combinations:
+| Label | Meaning |
+| --- | --- |
+| **Hardware** | Observed on real Dongle-M units, within the limits stated |
+| **Host-tested** | Implemented and covered by tests on a PC, not confirmed on hardware |
+| **Planned** | Not finished or not started |
+| **Partial**, **Known fault** | Explained in the row |
 
-| Main Processor                                                    | RCP      | Use Case                                              |
-|-------------------------------------------------------------------|----------|-------------------------------------------------------|
-| [ESP32-P4](https://www.espressif.com/en/products/socs/esp32-p4)   | ESP32-C6 | High-performance applications with AI/ML capabilities |
-| [ESP32-C5](https://www.espressif.com/en/products/socs/esp32-c5)   | ESP32-H2 | Dual-band Wi-Fi (2.4 GHz + 5 GHz) support             |
-| [ESP32-C61](https://www.espressif.com/en/products/socs/esp32-c61) | ESP32-H2 | Wi-Fi 6 (802.11ax) support                            |
-| [ESP32-S3](https://www.espressif.com/en/products/socs/esp32-s3)   | ESP32-H2 | General-purpose with display/camera support           |
+| Function | Status | Notes |
+| --- | --- | --- |
+| Thread starts and stays up without a backbone | **Hardware** | Started offline, then stayed attached through three cable cycles |
+| Ethernet loss and return without restarting Thread | **Hardware** | Border routing resumes. TREL recovery is a separate matter, below |
+| Live switching between Ethernet and Wi-Fi | **Host-tested** | Relies on [private ESP-IDF interfaces](docs/backbone-lifecycle.md); needs hardware qualification |
+| Backbone Router (BBR) and NAT64 around backbone loss | **Hardware** | Withdrawn on loss, restored on return, coordinated between two units. End-to-end multicast and NAT64 traffic is untested |
+| Thread traffic over TREL | **Hardware** | Two units: about 30 ms round trip with TREL, 90 ms without. They were also in radio range |
+| TREL between areas with no radio path | **Planned** | The main goal; not yet tested |
+| **TREL recovery after an Ethernet interruption** | **Known fault** | Peers can stay missing for many minutes. [Under investigation](docs/trel-recovery.md) |
+| Replacing, restoring and keeping a Thread dataset | **Hardware** | [Validated before writing](docs/dataset-provisioning.md), with a stored copy for rollback |
+| Dataset recovery after power loss during a write | **Host-tested** | 974 simulated power cuts |
+| Transparent Ethernet to Wi-Fi access point bridge | **Partial** | Forwarded LAN DHCP and internet traffic in an earlier ESP-IDF 5.5.4 build, with HTTP stability problems. Host-tested only on the current version |
+| Home Assistant integration | **Planned** | Interfaces [compared in source only](docs/home-assistant.md) |
+| Management authentication and HTTPS | **Planned** | |
 
-For standalone modules, we recommend the [ot_br](https://github.com/espressif/esp-idf/tree/master/examples/openthread/ot_br) example in esp-idf as a quick start. For a more comprehensive set of features, the [Basic Thread Border Router example](examples/basic_thread_border_router) is also supported.
+Test conditions, firmware versions and negative results are in [hardware validation](docs/hardware-validation.md).
 
-# Provided Features
+### Home Assistant
 
-These features are currently provided by the SDK:
+The intended setup is that Home Assistant and every border router use the same operational dataset, and Matter devices commissioned through Home Assistant join that network through whichever border router is closest.
 
-* **Bi-directional IPv6 Connectivity**: The devices on the backbone link (typically Wi-Fi or Ethernet) and the Thread network can reach each other.
-* **Service Discovery Delegate**: The devices on the Thread network can find the mDNS services on the backbone link.
-* **Service Registration Server**: The devices on the Thread network can register services to the BR for devices on the backbone link to discover.
-* **Multicast Forwarding**: The devices joining the same multicast group on the backbone link and the Thread network can be reached with one single multicast.
-* **NAT64**: The devices can access the IPv4 Internet via the BR.
-* **Credential Sharing**: The BR could safely share administrative access and allow extracting the network credentials of the network.
-* **TREL**: It enables Thread devices to communicate directly over IPv6-based links other than IEEE 802.15.4, including Wi-Fi and Ethernet.
-* **RCP Update**: The built BR image will contain an updatable RCP image and can automatically update the RCP on version mismatch or RCP failure.
-* **Web GUI**: The BR will enable a web server and provide some practical functions including Thread network discovery, network formation, status query and topology monitor.
-* **RF Coexistence**: The BR supports optional external coexistence, a feature that enhances the transmission performance when there are channel conflicts between the Wi-Fi and Thread networks.
+- **Implemented:** the standard OTBR REST calls for reading and setting the active dataset, and a web page for importing a complete dataset.
+- **Expected from source review:** adding the router to Home Assistant's OpenThread Border Router integration by entering its URL.
+- **Not validated:** that setup, credential sharing through it, and commissioning Matter devices through ThreadHive.
+- **Missing:** some newer REST interfaces, including those needed to change the channel from Home Assistant.
 
-# Resources
+Details are in [Home Assistant](docs/home-assistant.md).
 
-* Documentation for the latest version: https://docs.espressif.com/projects/esp-thread-br/. This documentation is built from the [docs directory](docs) of this repository.
+## Current limitations
 
-* [Check the Issues section on github](https://github.com/espressif/esp-thread-br/issues) if you find a bug or have a feature request. Please check existing Issues before opening a new one.
+- **TREL peers may not come back** after an Ethernet interruption. Restarting the border router restores them, but that is not an acceptable solution. A simulation reproduces the symptom and points to stale mDNS records; hardware confirmation is pending.
+- **Management is open.** The web interface, REST API and the OpenThread command line on TCP port 2323 have no authentication or encryption. The standard dataset API returns full credentials.
+- **Stored credentials are not encrypted**, including the copy kept for dataset rollback.
+- **A mismatched radio firmware can cause a boot loop.**
+- **The SDK is patched**, and live backbone switching relies on undocumented parts of Espressif's prebuilt border router library.
+- **"Multi-AIL" warnings** appear, suggesting that border routers do not always see each other as on the same link.
 
-* If you're interested in contributing to ESP-THREAD-BR, please check the [Contributions Guide](https://docs.espressif.com/projects/esp-idf/en/latest/contribute/index.html).
+The [roadmap](docs/ROADMAP.md) lists what comes next.
+
+## Finding your way around
+
+| Looking for | Start here |
+| --- | --- |
+| Design | [Architecture](docs/ARCHITECTURE.md) |
+| Keeping Thread alive through backbone loss; multicast, BBR and NAT64 | [Backbone lifecycle](docs/backbone-lifecycle.md) and [`donglem_backbone`](examples/basic_thread_border_router/components/donglem_backbone) |
+| The TREL fault and a reproduction that needs no hardware | [TREL recovery](docs/trel-recovery.md) and [`tests/trel_recovery`](tests/trel_recovery) |
+| Safe dataset changes | [Dataset provisioning](docs/dataset-provisioning.md) |
+| Other Dongle-M code: bridge, LED, network settings, web interface | [Components](examples/basic_thread_border_router/components) |
+| Changes to ESP-IDF | [Patches](patches/README.md) and [dependency compatibility](docs/dependency-compatibility.md) |
+| Tests and evidence | [Testing](docs/TESTING.md) and [hardware validation](docs/hardware-validation.md) |
+
+## Hardware and building
+
+ThreadHive supports only the SONOFF Dongle-M: classic ESP32 with 16 MB flash, IP101 Ethernet and an EFR32MG24 radio. The radio must already run OpenThread RCP firmware at 115200 baud; version 2.4.5 is the one tested. **ThreadHive does not include or update the radio firmware.**
+
+ThreadHive builds with ESP-IDF 6.1.1 and the OpenThread version it includes. The SDK must be patched first; follow the [build and installation guide](docs/building.md).
+
+> [!CAUTION]
+> Writing a full 16 MB image erases stored settings and Thread credentials. Back up the device first. Use a spare unit and a test network, never one you rely on.
+
+## How it is developed
+
+ThreadHive is a one-person engineering project. Its author sets the direction and requirements, makes the technical decisions, and carries out the hardware experiments and validation. AI coding and research tools assist extensively with implementation, source analysis and testing. Behind it is a considerable personal investment in source-level investigation, architectural exploration, regression testing and time at the bench.
+
+Early development took place in a private repository. This one keeps Espressif's history and ThreadHive's implementation commits, and presents the findings as standalone documents.
+
+## Upstream projects and licence
+
+ThreadHive is a derivative of Espressif's [ESP Thread Border Router SDK](https://github.com/espressif/esp-thread-br), whose history and copyright notices are kept. It modifies some of those files; the Git history shows each change. For the original SDK, its other supported boards and its documentation, see [Espressif's guide](https://docs.espressif.com/projects/esp-thread-br/).
+
+| Project | Relationship |
+| --- | --- |
+| [Espressif esp-thread-br](https://github.com/espressif/esp-thread-br) | Code base this repository derives from (Apache-2.0) |
+| [ESP-IDF](https://github.com/espressif/esp-idf) | SDK, obtained separately. `patches/` contains changes to it (Apache-2.0) and to its copy of [lwIP](https://savannah.nongnu.org/projects/lwip/) (BSD-3-Clause) |
+| [OpenThread](https://github.com/openthread/openthread) | Thread implementation, obtained with ESP-IDF (BSD-3-Clause) |
+| [Scoobler's Dongle-M firmware](https://github.com/Scoobler/esp-thread-br-sonoff-donglem) | Inspiration, and a parallel derivative of the same Espressif SDK (Apache-2.0). The LED driver uses the same pins and nearly the same PWM settings as Scoobler's, which is gratefully credited |
+
+The repository is licensed under the [Apache License 2.0](LICENSE). Files with their own notices keep them.
+
+SONOFF's radio firmware is not part of this repository and is not covered by its licence. ThreadHive is an independent project, not affiliated with or endorsed by SONOFF, Espressif, the Thread Group, Home Assistant or Scoobler. Product names belong to their owners.

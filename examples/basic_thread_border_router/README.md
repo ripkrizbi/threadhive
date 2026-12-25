@@ -1,5 +1,8 @@
 # OpenThread Border Router Example
 
+> [!NOTE]
+> **For ThreadHive on the SONOFF Dongle-M, follow the [ThreadHive build guide](../../docs/building.md).** The text below is Espressif's original guide for its own boards and SDK version.
+
 ## Overview
 
 This example demonstrates an [OpenThread border router](https://openthread.io/guides/border-router).
@@ -8,7 +11,7 @@ This example demonstrates an [OpenThread border router](https://openthread.io/gu
 
 ### Hardware Required
 
-Please refer to [ESP Thread Border Router Hardware](../../README.md##Hardware-Platforms), the ESP Thread Border Router Board is recommended for this example.
+Please refer to [ESP Thread Border Router Hardware](https://docs.espressif.com/projects/esp-thread-br/en/latest/hardware_platforms.html), the ESP Thread Border Router Board is recommended for this example.
 
 ### Set up ESP IDF
 
