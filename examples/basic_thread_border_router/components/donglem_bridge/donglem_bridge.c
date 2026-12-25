@@ -302,7 +302,7 @@ esp_err_t donglem_bridge_start_wifi(void)
         return ESP_OK;
     }
 
-    if (!s_wifi_initialized ||
+    if (!s_ready || !s_wifi_initialized ||
         s_br_netif == NULL ||
         s_ap_netif == NULL) {
         return ESP_ERR_INVALID_STATE;
@@ -327,4 +327,17 @@ esp_err_t donglem_bridge_start_wifi(void)
 esp_netif_t *donglem_bridge_get_netif(void)
 {
     return s_ready ? s_br_netif : NULL;
+}
+
+// Startup containment only; no bridge port removal API is assumed. The launcher
+// must not start this AP or initialize Wi-Fi again after partial AP preparation.
+void donglem_bridge_quiesce(void)
+{
+    s_ready = false;
+    if (s_br_netif) {
+        esp_netif_action_disconnected(s_br_netif, NULL, 0, NULL);
+    }
+    if (s_ap_netif) {
+        esp_netif_action_disconnected(s_ap_netif, NULL, 0, NULL);
+    }
 }

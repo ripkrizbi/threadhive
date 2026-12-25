@@ -74,6 +74,8 @@ static esp_err_t infrastructure_get_handler(httpd_req_t *req)
         donglem_backbone_type_name(backbone.active));
 
     cJSON *ethernet = cJSON_AddObjectToObject(root, "ethernet");
+    cJSON_AddBoolToObject(root, "bindingFault", backbone.binding_fault);
+    cJSON_AddBoolToObject(root, "ethernetStartFault", backbone.ethernet_start_fault);
     cJSON_AddBoolToObject(ethernet, "dhcp", config.eth_dhcp);
     cJSON_AddStringToObject(ethernet, "ip", config.eth_ip);
     cJSON_AddStringToObject(ethernet, "netmask", config.eth_netmask);

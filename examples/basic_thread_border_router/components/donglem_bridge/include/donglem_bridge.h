@@ -36,3 +36,5 @@ esp_netif_t *donglem_bridge_get_netif(void);
 #ifdef __cplusplus
 }
 #endif
+
+void donglem_bridge_quiesce(void);

@@ -15,3 +15,6 @@ idf_component_register(
         espressif__esp_ot_cli_extension
 )
 
+
+# Capture only the BR init registration; retain the exact pinned archive.
+target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=otSetStateChangedCallback" "-Wl,--wrap=nat64_init")

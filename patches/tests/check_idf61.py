@@ -38,6 +38,7 @@ for option, expected in {
     'IDF_TARGET': 'esp32', 'ESPTOOLPY_FLASHSIZE': '16MB',
     'ESPTOOLPY_FLASHMODE': 'dio', 'ESPTOOLPY_FLASHFREQ': '40m',
     'APP_REPRODUCIBLE_BUILD': True, 'OPENTHREAD_BORDER_ROUTER': True,
+    'LWIP_TCPIP_CORE_LOCKING': False, 'LWIP_CHECK_THREAD_SAFETY': False,
     'OPENTHREAD_RADIO_TREL': True, 'OPENTHREAD_RADIO_SPINEL_UART': True,
     'PIN_TO_RCP_TX': 13, 'PIN_TO_RCP_RX': 17,
     'ETHERNET_PHY_IP101': True, 'ETHERNET_PHY_ADDR': 1,
@@ -87,13 +88,46 @@ _Static_assert(offsetof(struct netif, client_data) == 496, "client_data");
 _Static_assert(sizeof(((struct netif*)0)->client_data) == 4*sizeof(void*), "inline");
 _Static_assert(LWIP_NUM_NETIF_CLIENT_DATA == 2, "external");
 """
+# Direct accesses in the pinned archive: multicast forwarding/probes and
+# NAT64 UDP session paths. IP_PCB members are shared by raw/UDP PCBs.
+layout += '#include "lwip/raw.h"\n#include "lwip/udp.h"\n'
+for pcb, fields in {
+    'raw_pcb': {'netif_idx': 48, 'ttl': 51, 'flags': 57, 'mcast_ttl': 59,
+                'chksum_offset': 68, 'chksum_reqd': 70},
+    'udp_pcb': {'local_port': 58, 'remote_port': 60},
+}.items():
+    for field, offset in fields.items():
+        layout += f'_Static_assert(offsetof(struct {pcb}, {field}) == {offset}, "archive {pcb}.{field}");\n'
 flags = cmd[cmd.index(cc)+1:cmd.index('-o')]
 for variant, change, reason in [
     ('production', '', ''),
     ('unpatched bridge', '#undef LWIP_ESP_BR_NETIF_ABI_COMPAT\n#define LWIP_ESP_BR_NETIF_ABI_COMPAT 0\n', 'archive size'),
+    ('PCB multicast layout', '#undef LWIP_MULTICAST_TX_OPTIONS\n#define LWIP_MULTICAST_TX_OPTIONS 0\n', 'raw_pcb'),
     ('extra slot', '#undef LWIP_NUM_NETIF_CLIENT_DATA\n#define LWIP_NUM_NETIF_CLIENT_DATA 3\n', 'external'),
 ]:
     result = sp.run([cc, *flags, '-x', 'c', '-fsyntax-only', '-'], cwd=build,
                     text=True, input=probe+change+layout, stderr=sp.PIPE)
     require(bool(result.returncode) == bool(reason) and reason in result.stderr, result.stderr or variant)
-    print('PASS', variant, 'rejected' if reason else '19 offsets + size, alignment and slots')
+    print('PASS', variant, 'rejected' if reason else '19 netif + 8 PCB offsets, size, alignment and slots')
+
+# Independently perturb each PCB expectation: both raw and UDP probes must fail.
+for pcb, field, value in [('raw_pcb', field, value) for field, value in
+                         {'netif_idx':48, 'ttl':51, 'flags':57, 'mcast_ttl':59,
+                          'chksum_offset':68, 'chksum_reqd':70}.items()] + [
+                         ('udp_pcb', 'local_port', 58), ('udp_pcb', 'remote_port', 60)]:
+    marker = f'== {value}, "archive {pcb}.{field}"'
+    require(marker in layout, 'Missing PCB assertion')
+    mutated = layout.replace(marker, f'== {value+1}, "archive {pcb}.{field}"')
+    result = sp.run([cc, *flags, '-x', 'c', '-fsyntax-only', '-'], cwd=build,
+                    text=True, input=probe+mutated, stderr=sp.PIPE)
+    require(result.returncode and f'archive {pcb}.{field}' in result.stderr, 'PCB mutation survived')
+print('PASS all eight PCB offset mutation controls')
+
+# Linker wrapping must reach both private archive call sites in the actual ELF.
+for function, wrapper in {
+    'esp_openthread_border_router_init': '__wrap_otSetStateChangedCallback',
+    'esp_openthread_border_router_state_callback': '__wrap_nat64_init',
+}.items():
+    linked = output(prefix+'objdump', '-d', '--disassemble='+function, build / 'esp_ot_br.elf')
+    require('<'+wrapper+'>' in linked, 'Missing archive interception: '+function)
+print('PASS linked BR callback capture and NAT64 error propagation')

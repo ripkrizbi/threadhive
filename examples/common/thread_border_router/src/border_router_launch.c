@@ -120,7 +120,7 @@ static void ot_br_init(void *ctx)
 
 #if CONFIG_EXAMPLE_CONNECT_ETHERNET
     ESP_LOGI(TAG, "Starting Ethernet non-blocking");
-    ESP_ERROR_CHECK(donglem_ethernet_start());
+    ESP_ERROR_CHECK_WITHOUT_ABORT(donglem_ethernet_start());
 
     /*
      * In AP bridge mode, donglem_bridge_prepare() was called from the
@@ -128,7 +128,7 @@ static void ot_br_init(void *ctx)
      * already-configured bridged AP.
      */
     if (donglem_bridge_is_active()) {
-        ESP_ERROR_CHECK(donglem_bridge_start_wifi());
+        ESP_ERROR_CHECK_WITHOUT_ABORT(donglem_bridge_start_wifi());
     }
 #endif
 
@@ -141,7 +141,7 @@ static void ot_br_init(void *ctx)
      * AP-only bridge mode owns Wi-Fi initialization itself.
      * STA and STA_AP continue to use the existing Wi-Fi path.
      */
-    if (!donglem_bridge_is_active()) {
+    if (!donglem_bridge_should_start()) {
         example_wifi_start();
         ESP_ERROR_CHECK(donglem_wifi_start_ap());
     }

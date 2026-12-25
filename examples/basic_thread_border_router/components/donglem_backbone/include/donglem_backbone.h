@@ -19,6 +19,8 @@ typedef enum {
 typedef struct {
     donglem_backbone_type_t active;
 
+    bool binding_fault;
+    bool ethernet_start_fault;
     bool ethernet_link;
     bool ethernet_has_ip;
 

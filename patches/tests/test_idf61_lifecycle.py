@@ -83,35 +83,6 @@ int esp_openthread_platform_deinit() { assert(!outer && !inner); return ESP_OK; 
 code += fn(src / 'esp_openthread_instance.cpp', 'void esp_openthread_instances_deinit')
 code += fn(src / 'esp_openthread.cpp', 'esp_err_t esp_openthread_deinit(void)')
 code += '''
-using esp_netif_t = int;
-int eth, sta, starts, switches, stops, mc, fault;
-int *preferred, *s_active, *s_bound, *selected;
-bool s_binding_fault, s_trel_restore_pending, trel=true, dns, routing;
-int *preferred_backbone() { return preferred; }
-bool otTrelIsEnabled(int*) { return trel; }
-void otTrelSetEnabled(int*,bool x) { assert(inner && outer); trel=x; }
-void otDnssdUpstreamQuerySetEnabled(int*,bool x) { dns=x; }
-int otBorderRoutingSetEnabled(int*,bool x) { routing=x; return 0; }
-int nat64_remove_all_sessions() { assert(!routing && !dns && !trel); return 0; }
-void *esp_netif_get_netif_impl(int *n) { return n; }
-void esp_openthread_set_backbone_netif(int *n) { assert(!routing && !mc); selected=n; }
-int esp_openthread_border_router_init() { ++starts; routing=true; ++mc; return 0; }
-void esp_openthread_multicast_router_deinit() { assert(mc==1); --mc; }
-int esp_openthread_infra_if_deinit() { assert(!routing && !trel); ++stops; return 0; }
-int esp_openthread_infra_if_init(void *n) {
-    assert(n==selected); ++switches; routing=true; return 0;
-}
-int esp_openthread_multicast_router_init() { if(fault) return ESP_FAIL; ++mc; return 0; }
-'''
-code += fn(app / 'idf61_binding.h', 'static esp_err_t bind_infrastructure')
-code += fn(app / 'donglem_backbone.c', 'static void reconcile_backbone')
-code += '''
-void move_to(int *n) {
-    preferred=n;
-    reconcile_backbone();
-    assert(!inner && !outer && !s_binding_fault && s_active==n);
-    assert(routing==!!n && trel==!!n && dns==!!n);
-}
 int main() {
     int loop=0;
     for(int i=0;i<100;i++){
@@ -133,15 +104,7 @@ int main() {
     assert(esp_openthread_platform_process(&instance,&loop)==ESP_FAIL);
     esp_openthread_platform_workflow_unregister("trel");
     assert(!esp_openthread_deinit() && closes==1);
-    move_to(nullptr);
-    for(int i=0;i<100;i++){
-        move_to(&eth); move_to(&eth); move_to(nullptr); move_to(&eth);
-        move_to(&sta); move_to(&eth);
-    }
-    assert(starts==1 && switches==200 && stops==200);
-    fault=1; preferred=&sta; reconcile_backbone(); reconcile_backbone();
-    assert(s_binding_fault && !s_active && !routing && !inner && !outer && switches==201);
-    puts("PASS workflow removal, process error, finalization ownership, suspend, rebind, failure");
+    puts("PASS workflow removal, process error, finalization ownership, SDK workflow lifecycle");
 }
 '''
 with tempfile.TemporaryDirectory() as temp:

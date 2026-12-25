@@ -4,10 +4,12 @@
 
 #include <stdbool.h>
 #include <stdlib.h>
+#include <stdatomic.h>
 
 #include "esp_check.h"
 #include "esp_event.h"
 #include "esp_eth.h"
+#include "esp_wifi.h"
 #include "ethernet_init.h"
 #include "esp_log.h"
 #include "esp_netif.h"
@@ -26,8 +28,35 @@
 #include "protocol_examples_common.h"
 
 static const char *TAG = "donglem_backbone";
+static TaskHandle_t s_task = NULL;
 
 #if CONFIG_EXAMPLE_CONNECT_ETHERNET
+static bool s_eth_start_attempted;
+static atomic_bool s_eth_start_fault;
+static esp_eth_handle_t s_eth_handle;
+static esp_netif_t *s_eth_netif;
+
+// Failed startup is terminal for this boot. Retain attached objects: native
+// bridge ports and queued events may still reference them. No retry or free of
+// partially attached glue/netifs. Stop the MAC and drop any in-flight RX.
+static esp_err_t discard_ethernet_rx(esp_eth_handle_t handle, uint8_t *buffer,
+                                    uint32_t length, void *priv)
+{
+    free(buffer);
+    return ESP_OK;
+}
+
+static void contain_ethernet_event(void *arg, esp_event_base_t base, int32_t event, void *data)
+{
+    if (!s_eth_start_fault) {
+        return;
+    }
+    if (s_eth_netif) {
+        esp_netif_action_disconnected(s_eth_netif, base, event, data);
+    }
+    donglem_bridge_quiesce();
+}
+
 static esp_err_t configure_ethernet_ipv4(esp_netif_t *netif)
 {
     donglem_network_config_t config;
@@ -109,13 +138,17 @@ static void link_local(void *arg, esp_event_base_t base, int32_t event, void *da
 }
 
 // Own the single permanent EMAC. No blocking example_connect or SDK hooks.
-esp_err_t donglem_ethernet_start(void)
+static esp_err_t ethernet_start_once(void)
 {
     esp_eth_handle_t *handles = NULL;
     uint8_t count = 0;
     ESP_RETURN_ON_ERROR(ethernet_init_all(&handles, &count), TAG, "EMAC init");
-    ESP_RETURN_ON_FALSE(count == 1, ESP_ERR_INVALID_STATE, TAG, "Expected one EMAC");
+    if (count != 1) {
+        ESP_ERROR_CHECK_WITHOUT_ABORT(ethernet_deinit_all(handles));
+        return ESP_ERR_INVALID_STATE;
+    }
     esp_eth_handle_t eth = handles[0];
+    s_eth_handle = eth;
     free(handles);
     const bool bridge = donglem_bridge_should_start();
     esp_netif_inherent_config_t cfg = ESP_NETIF_INHERENT_DEFAULT_ETH();
@@ -126,6 +159,7 @@ esp_err_t donglem_ethernet_start(void)
     }
     esp_netif_config_t config = {.base = &cfg, .stack = ESP_NETIF_NETSTACK_DEFAULT_ETH};
     esp_netif_t *netif = esp_netif_new(&config);
+    s_eth_netif = netif;
     ESP_RETURN_ON_FALSE(netif, ESP_ERR_NO_MEM, TAG, "Ethernet netif");
     esp_eth_netif_glue_handle_t glue = esp_eth_new_netif_glue(eth);
     ESP_RETURN_ON_FALSE(glue, ESP_ERR_NO_MEM, TAG, "Ethernet glue");
@@ -139,15 +173,49 @@ esp_err_t donglem_ethernet_start(void)
                                                        link_local, netif), TAG, "Link-local handler");
     }
     ESP_RETURN_ON_ERROR(configure_ethernet_ipv4(netif), TAG, "Infrastructure IPv4");
+    // Registered last: force down after any native glue handlers for queued
+    // START/CONNECTED events if esp_eth_start subsequently reports failure.
+    ESP_RETURN_ON_ERROR(esp_event_handler_register(ETH_EVENT, ESP_EVENT_ANY_ID,
+                       contain_ethernet_event, NULL), TAG, "Ethernet containment handler");
     return esp_eth_start(eth);
 }
+
+esp_err_t donglem_ethernet_start(void)
+{
+    if (s_eth_start_attempted) {
+        return ESP_ERR_INVALID_STATE;
+    }
+    s_eth_start_attempted = true;
+    esp_err_t err = ethernet_start_once();
+    if (err != ESP_OK) {
+        s_eth_start_fault = true;
+        if (s_eth_handle) {
+            ESP_ERROR_CHECK_WITHOUT_ABORT(esp_eth_update_input_path(s_eth_handle, discard_ethernet_rx, NULL));
+            // start sets the FSM before PHY negotiation; stop may report a
+            // non-running timer and return before stopping the MAC. Do both.
+            (void)esp_eth_stop(s_eth_handle);
+            esp_eth_mac_t *mac = NULL;
+            if (esp_eth_get_mac_instance(s_eth_handle, &mac) == ESP_OK && mac) {
+                ESP_ERROR_CHECK_WITHOUT_ABORT(mac->stop(mac));
+            }
+        }
+        contain_ethernet_event(NULL, ETH_EVENT, ETHERNET_EVENT_STOP, NULL);
+        // A START/CONNECTED event may have raced the failing start call. Do
+        // not wait for lost-IP or a STOP event (stop itself may fail early).
+        if (s_task) {
+            xTaskNotifyGive(s_task);
+        }
+        ESP_LOGE(TAG, "Ethernet unavailable (%s); retaining partial resources until manual restart", esp_err_to_name(err));
+    }
+    return err;
+}
+
 #endif
 
 
-static TaskHandle_t s_task = NULL;
 static esp_netif_t *s_active = NULL;
 static esp_netif_t *s_bound = NULL;
-static bool s_binding_fault;
+static atomic_bool s_binding_fault;
 static bool s_trel_restore_pending = false;
 
 #if CONFIG_EXAMPLE_CONNECT_ETHERNET
@@ -171,7 +239,7 @@ static esp_netif_t *preferred_backbone(void)
 #if CONFIG_EXAMPLE_CONNECT_ETHERNET
     esp_netif_t *eth = ethernet_backbone_netif();
 
-    if (s_eth_link_up && netif_has_ipv4(eth)) {
+    if (!s_eth_start_fault && s_eth_link_up && netif_has_ipv4(eth)) {
         return eth;
     }
 #endif
@@ -180,7 +248,8 @@ static esp_netif_t *preferred_backbone(void)
     esp_netif_t *wifi =
         get_example_netif_from_desc(EXAMPLE_NETIF_DESC_STA);
 
-    if (netif_has_ipv4(wifi)) {
+    wifi_ap_record_t ap;
+    if (esp_wifi_sta_get_ap_info(&ap) == ESP_OK && netif_has_ipv4(wifi)) {
         return wifi;
     }
 #endif
@@ -212,11 +281,13 @@ esp_err_t donglem_backbone_get_status(
     }
 
     *status = (donglem_backbone_status_t){0};
+    status->binding_fault = s_binding_fault;
 
 #if CONFIG_EXAMPLE_CONNECT_ETHERNET
     esp_netif_t *eth = ethernet_backbone_netif();
 
-    status->ethernet_link = s_eth_link_up;
+    status->ethernet_start_fault = s_eth_start_fault;
+    status->ethernet_link = !s_eth_start_fault && s_eth_link_up;
 
     if (eth != NULL) {
         esp_netif_ip_info_t ip_info = {0};
@@ -318,17 +389,10 @@ static void reconcile_backbone(void)
 
     // Suspend infrastructure only. Leave the DNS workflow resident so
     // pending queries can complete/time out without closing FDs in select.
-    if (s_active) {
-        otDnssdUpstreamQuerySetEnabled(instance, false);
-        s_active = NULL;
-        if (otBorderRoutingSetEnabled(instance, false) != OT_ERROR_NONE) {
-            err = ESP_FAIL;
-            goto fault;
-        }
-        err = nat64_remove_all_sessions();
-        if (err != ESP_OK) {
-            goto fault;
-        }
+    s_active = NULL;
+    err = suspend_infrastructure(instance);
+    if (err != ESP_OK) {
+        goto fault;
     }
     if (!preferred) {
         ESP_LOGI(TAG, "No backbone, local Thread remains enabled");
@@ -361,8 +425,12 @@ static void reconcile_backbone(void)
 fault:
     // The private port has no transactional rollback on partial init.
     // Do not call init twice or destroy a running Thread instance.
+    s_active = NULL;
     s_binding_fault = true;
-    ESP_LOGE(TAG, "Backbone binding failed (%s), restart required", esp_err_to_name(err));
+    // Initial init can enable routing/DNS before failing. Apply the same safe
+    // state to initial and later failures. No retry, reboot, or full BR deinit.
+    ESP_ERROR_CHECK_WITHOUT_ABORT(suspend_infrastructure(instance));
+    ESP_LOGE(TAG, "Backbone binding fault (%s); local Thread retained, manual recovery required", esp_err_to_name(err));
     esp_openthread_lock_release();
 }
 
@@ -392,6 +460,13 @@ static void network_event_handler(void *arg,
         default:
             break;
         }
+    }
+#endif
+
+#if CONFIG_EXAMPLE_CONNECT_WIFI
+    if (event_base == WIFI_EVENT &&
+        (event_id == WIFI_EVENT_STA_DISCONNECTED || event_id == WIFI_EVENT_STA_STOP)) {
+        relevant = true;
     }
 #endif
 
@@ -477,6 +552,17 @@ esp_err_t donglem_backbone_init(void)
         return err;
     }
 
+#if CONFIG_EXAMPLE_CONNECT_WIFI
+    err = esp_event_handler_register(WIFI_EVENT, ESP_EVENT_ANY_ID, network_event_handler, NULL);
+    if (err != ESP_OK) {
+        esp_event_handler_unregister(IP_EVENT, ESP_EVENT_ANY_ID, network_event_handler);
+#if CONFIG_EXAMPLE_CONNECT_ETHERNET
+        esp_event_handler_unregister(ETH_EVENT, ESP_EVENT_ANY_ID, network_event_handler);
+#endif
+        return err;
+    }
+#endif
+
     BaseType_t rc = xTaskCreate(backbone_task,
                                 "donglem_backbone",
                                 6144,
@@ -485,6 +571,9 @@ esp_err_t donglem_backbone_init(void)
                                 &s_task);
 
     if (rc != pdPASS) {
+#if CONFIG_EXAMPLE_CONNECT_WIFI
+        esp_event_handler_unregister(WIFI_EVENT, ESP_EVENT_ANY_ID, network_event_handler);
+#endif
         s_task = NULL;
 
         esp_event_handler_unregister(
