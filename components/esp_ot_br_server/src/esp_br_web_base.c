@@ -128,8 +128,6 @@ cJSON *otbr_properties_struct_convert2_json(openthread_properties_t *properties)
     sprintf(format, "%d", properties->information.version_api);
     cJSON_AddStringToObject(root, "OpenThread:Version API", format);
     cJSON_AddStringToObject(root, "Thread:Role", otThreadDeviceRoleToString(properties->information.role));
-    hex_to_string(properties->information.PSKc.m8, format, sizeof(otPskc));
-    cJSON_AddStringToObject(root, "OpenThread:PSKc", format);
 
     sprintf(format, "%d", properties->rcp.channel);
     cJSON_AddStringToObject(root, "RCP:Channel", format);

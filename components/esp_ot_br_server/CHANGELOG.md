@@ -5,6 +5,20 @@ Version history of the esp-thread-br REST API, as reported by `ESP_OT_REST_API_V
 [Semantic Versioning](https://semver.org/): MAJOR for incompatible API changes, MINOR for
 backward-compatible additions, PATCH for backward-compatible fixes.
 
+## [1.2.0]
+
+### Added
+- `GET`/`POST /dataset_import`: redacted dataset status, and validation, join, confirmed replacement or
+  restore of a complete active dataset with backup, readback and rollback.
+
+### Changed
+- `PUT /node/dataset/active` rejects a merged result that is not a complete active dataset, and uses
+  the same backup, readback and rollback.
+- `POST /form_network` requires `replaceRevision` when an active dataset exists.
+- `/join_network` is refused for PSKd as well when an active dataset exists.
+- `/get_properties` no longer returns `OpenThread:PSKc`.
+- Unknown URLs return HTTP status 404 instead of 200.
+
 ## [1.1.0]
 
 ### Added

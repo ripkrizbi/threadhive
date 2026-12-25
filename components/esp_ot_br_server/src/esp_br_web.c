@@ -277,6 +277,9 @@ static esp_err_t esp_otbr_ipaddr_get_handler(httpd_req_t *req);
 static esp_err_t esp_otbr_add_ipaddr_post_handler(httpd_req_t *req);
 static esp_err_t esp_otbr_delete_ipaddr_post_handler(httpd_req_t *req);
 
+static esp_err_t esp_otbr_dataset_import_get_handler(httpd_req_t *req);
+static esp_err_t esp_otbr_dataset_import_post_handler(httpd_req_t *req);
+
 static httpd_uri_t s_web_gui_handlers[] = {
     {
         .uri = ESP_OT_REST_API_PROPERTIES_PATH,
@@ -300,6 +303,18 @@ static httpd_uri_t s_web_gui_handlers[] = {
         .uri = ESP_OT_REST_API_FORM_NETWORK_PATH,
         .method = HTTP_POST,
         .handler = esp_otbr_network_form_post_handler,
+        .user_ctx = &s_server.data,
+    },
+    {
+        .uri = ESP_OT_REST_API_DATASET_IMPORT_PATH,
+        .method = HTTP_GET,
+        .handler = esp_otbr_dataset_import_get_handler,
+        .user_ctx = NULL,
+    },
+    {
+        .uri = ESP_OT_REST_API_DATASET_IMPORT_PATH,
+        .method = HTTP_POST,
+        .handler = esp_otbr_dataset_import_post_handler,
         .user_ctx = &s_server.data,
     },
     {
@@ -1028,6 +1043,56 @@ exit:
 }
 
 /**
+ * @brief Report redacted summaries of the current and previous active datasets.
+ */
+static esp_err_t esp_otbr_dataset_import_get_handler(httpd_req_t *req)
+{
+    cJSON *response = pack_response(cJSON_CreateNumber(OT_ERROR_NONE), handle_openthread_dataset_status_request(),
+                                    cJSON_CreateString("Dataset status"));
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    esp_err_t ret = httpd_send_packet(req, response);
+    cJSON_Delete(response);
+    return ret;
+}
+
+/**
+ * @brief Validate or apply a complete active dataset. The body is never logged or returned.
+ */
+static esp_err_t esp_otbr_dataset_import_post_handler(httpd_req_t *req)
+{
+    char type[48] = "";
+    char status[64];
+
+    // Requiring JSON forces a CORS preflight, so another site's page cannot submit this blindly.
+    if (httpd_req_get_hdr_value_str(req, ESP_OT_REST_CONTENT_TYPE_HEADER, type, sizeof(type)) != ESP_OK ||
+        strncmp(type, ESP_OT_REST_CONTENT_TYPE_JSON, strlen(ESP_OT_REST_CONTENT_TYPE_JSON)) != 0 ||
+        req->content_len == 0 || req->content_len >= SCRATCH_BUFSIZE) {
+        return httpd_resp_send_err(req, HTTPD_400_BAD_REQUEST, "A JSON body below 1024 bytes is required");
+    }
+    cJSON *request = httpd_request_convert2_json(req, cJSON_Object);
+    memset(s_server.data.scratch, 0, sizeof(s_server.data.scratch));
+
+    cJSON *log = cJSON_CreateString("");
+    cJSON *result = NULL;
+    otError err = handle_openthread_dataset_import_request(request, &result, log);
+    char *dataset = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(request, "dataset"));
+    if (dataset) {
+        memset(dataset, 0, strlen(dataset));
+    }
+    cJSON_Delete(request);
+
+    if (convert_ot_err_to_response_code(err, status) != ESP_OK) {
+        strcpy(status, HTTPD_500);
+    }
+    httpd_resp_set_status(req, status);
+    httpd_resp_set_hdr(req, "Cache-Control", "no-store");
+    cJSON *response = pack_response(cJSON_CreateNumber(err), result, log);
+    esp_err_t ret = httpd_send_packet(req, response);
+    cJSON_Delete(response);
+    return ret;
+}
+
+/**
  * @brief The API provides an entry to add network prefix to Thread node by the @param req.
  *
  * @param[in] req The request from http_client.
@@ -1284,6 +1349,7 @@ static esp_err_t NOT_FOUND_handler(httpd_req_t *req)
 {
     esp_err_t ret = ESP_OK;
     cJSON *response = resource_status("404", "404 Not Found");
+    httpd_resp_set_status(req, HTTPD_404); // Clients probe for features by status code
     ESP_GOTO_ON_ERROR(httpd_send_packet(req, response), exit, WEB_TAG, "Failed to response %s", req->uri);
 
 exit:

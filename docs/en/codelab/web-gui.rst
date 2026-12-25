@@ -156,7 +156,6 @@ The feedback result may appear as follows:
             "OpenThread:Version":	"openthread-esp32/f4446d8819-091f68ed7; esp32s3;  2023-05-05 13:05:02 UTC",
             "OpenThread:Version API":	"292",
             "RCP:State":	"leader",
-            "OpenThread:PSKc":	"e66d93364793c33985280abb639c214c",
             "RCP:Channel":	"12",
             "RCP:EUI64":	"6055f9f72eebfeff",
             "RCP:TxPower":	"10 dBm",

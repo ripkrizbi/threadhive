@@ -35,7 +35,6 @@ code = r"""
 #define Json2ActiveDataset(a,b) ((void)(a), ESP_FAIL)
 #define Json2PendingDataset(a,b) ((void)(a), ESP_FAIL)
 #define otDatasetUpdateTlvs(...) (mutations++, OT_ERROR_NONE)
-#define otDatasetSetActiveTlvs(...) (mutations++, OT_ERROR_NONE)
 #define otDatasetSetPendingTlvs(...) (mutations++, OT_ERROR_NONE)
 static int accesses;
 typedef int esp_err_t, nvs_handle_t;
@@ -74,7 +73,7 @@ static int nvs_find_key(int h, const char *key, void *type) {
 #define esp_openthread_auto_start(t) (started++, ESP_OK)
 #define esp_openthread_lock_acquire(t) assert(++locks == 1)
 #define esp_openthread_lock_release() assert(--locks == 0)
-#define otThreadSetEnabled(i,b) (mutations++, OT_ERROR_NONE)
+#define otThreadSetEnabled(i,b) ((void)(i), mutations++, OT_ERROR_NONE)
 #define otIp6SetEnabled(i,b) (mutations++, OT_ERROR_NONE)
 #define otDatasetSetActive(i,d) save_join(d)
 #define otJoinerStart(...) (s_join_state = OT_ERROR_NONE)
@@ -95,6 +94,10 @@ code += '\n'.join(line for line in header.splitlines() if line.startswith(
      '#define ESP_OT_REST_DATASET_TYPE', '#define ESP_OT_DATASET_TYPE_'))) + '\n'
 code += header[header.index('typedef struct thread_network_join_param'):header.index('} thread_network_join_param_t;')] + '} thread_network_join_param_t;\n'
 code += '#include "esp_br_dataset.c"\n'
+# Transactions have their own test. Here a PUT that reaches one is one mutation.
+code += '#define esp_br_dataset_recover(i) OT_ERROR_NONE\n'
+code += '#define esp_br_dataset_has_network_key(t) true\n'
+code += '#define esp_br_dataset_apply(i,t,m,r,out) ((void)(out), mutations++, OT_ERROR_NONE)\n'
 code += function(launch, 'static void start_thread_from_settings')
 for name in ['esp_err_t string_to_hex', 'void network_join_param_reset',
              'esp_err_t network_join_param_json_convert2_struct']:
@@ -160,6 +163,7 @@ int main(void) {
     record.mLength = 0;
     unreadable();
     record.mLength = 80;
+    assert(join(NULL,true) != OT_ERROR_NONE && !mutations); // PSKd is blocked too
     blocked();
     parse = OT_ERROR_INVALID_ARGS;
     unreadable();
@@ -188,8 +192,9 @@ int main(void) {
     start_thread_from_settings();
     assert(started == 1 && created == 1);
     reads = OT_ERROR_NONE;
-    start_thread_from_settings();
-    assert(started == 2 && created == 1);
+    int enabled = mutations;
+    start_thread_from_settings(); // Enables IPv6 and Thread without saving again
+    assert(started == 1 && created == 1 && mutations == enabled + 2);
     int before = mutations;
     put("active", "0102007b", 200);
     assert(mutations == before + 2);

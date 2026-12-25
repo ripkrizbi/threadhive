@@ -33,7 +33,7 @@ void esp_br_web_api_init(void);
  * `tools/ci/check_rest_api_version_sync.py` enforces that this value and openapi.yaml's `info.version`
  * stay in sync.
  */
-#define ESP_OT_REST_API_VERSION "1.1.0"
+#define ESP_OT_REST_API_VERSION "1.2.0"
 
 /*---------------------------------------------------------------------
             ESP Thread Border Router Wer Server REST API
@@ -62,6 +62,7 @@ void esp_br_web_api_init(void);
 /* HTTP POST */
 #define ESP_OT_REST_API_JOIN_NETWORK_PATH "/join_network"
 #define ESP_OT_REST_API_FORM_NETWORK_PATH "/form_network"
+#define ESP_OT_REST_API_DATASET_IMPORT_PATH "/dataset_import"
 #define ESP_OT_REST_API_ADD_NETWORK_PREFIX_PATH "/add_prefix"
 #define ESP_OT_REST_API_DELETE_NETWORK_PREFIX_PATH "/delete_prefix"
 #define ESP_OT_REST_API_PING_PATH "/ping"
@@ -93,6 +94,22 @@ cJSON *handle_ot_resource_node_information_request(void);
  *      -   Other           :   Fail to delete the node information .
  */
 otError handle_ot_resource_node_delete_information_request(void);
+
+/**
+ * @brief Summarize the current and previous active datasets without credentials.
+ *
+ * @return The cJSON object, owned by the caller.
+ */
+cJSON *handle_openthread_dataset_status_request(void);
+
+/**
+ * @brief Validate, join with, replace by or restore a complete active dataset.
+ *
+ * @param[in]  request   Object with "action" and, depending on it, "dataset" and "revision".
+ * @param[out] response  Outcome without credentials, owned by the caller. Always set.
+ * @param[in]  log       A cJSON string that receives the user-facing message.
+ */
+otError handle_openthread_dataset_import_request(const cJSON *request, cJSON **response, cJSON *log);
 
 /**
  * @brief Provide a entry to collect the Thread network topology message.

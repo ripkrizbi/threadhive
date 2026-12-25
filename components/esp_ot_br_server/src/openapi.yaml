@@ -10,7 +10,7 @@ info:
   license:
     name: Apache
     url: https://github.com/espressif/esp-thread-br/blob/main/LICENSE
-  version: 1.1.0
+  version: 1.2.0
 servers:
   - url: http://localhost:80
 tags:
@@ -262,6 +262,47 @@ paths:
           description: Invalid request body.
         "409":
           description: Writing active operational dataset rejected because Thread network is active.
+  /dataset_import:
+    get:
+      tags:
+        - node
+      summary: Summarize the current and previous active datasets without credentials
+      responses:
+        "200":
+          description: Storage state, role, and redacted summaries including the current `revision`.
+    post:
+      tags:
+        - node
+      summary: Validate, join with, replace by or restore a complete active dataset
+      description: |-
+        `validate` changes nothing. `join` requires that no active dataset exists. `replace` and `restore`
+        require the `revision` of the current dataset. A failed change is rolled back. `persisted` reports
+        verified storage only; poll `/node/state` for attachment.
+      requestBody:
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [action]
+              properties:
+                action:
+                  type: string
+                  enum: [validate, join, replace, restore]
+                dataset:
+                  type: string
+                  description: Complete active dataset TLVs as hexadecimal. Not used by `restore`.
+                revision:
+                  type: string
+                  description: Revision of the current dataset. Required by `replace` and `restore`.
+      responses:
+        "200":
+          description: Accepted. The message and outcome never contain credentials.
+        "400":
+          description: Malformed, incomplete or unsupported dataset. Nothing was changed.
+        "409":
+          description: Confirmation missing or stale, or the operation conflicts with the current state.
+        "500":
+          description: Storage or restart failed. `outcome` tells whether the previous dataset was restored.
   /node/dataset/pending:
     get:
       tags:

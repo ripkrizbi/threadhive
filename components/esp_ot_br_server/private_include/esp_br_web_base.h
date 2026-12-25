@@ -84,7 +84,6 @@ typedef struct thread_information_status {
     char *version;
     int version_api;
     otDeviceRole role;
-    otPskc PSKc;
 } thread_information_status_t;
 
 typedef struct thread_rcp_status {

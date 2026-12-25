@@ -46,6 +46,31 @@
         </div>
     </div>
 
+    <!-- Import Dataset Section -->
+    <div class="card section">
+        <div class="card-header">Active Dataset</div>
+        <p style="font-size:13px;color:var(--text-muted);margin-bottom:14px">Import the complete active dataset of an existing network (hexadecimal TLVs, for example from <code>dataset active -x</code>). Checking changes nothing. This page is not encrypted: use it only on a trusted bench network.</p>
+        <form id="importForm" onsubmit="return false" autocomplete="off">
+            <div class="form-group">
+                <label class="form-label" for="importTlvs">Active dataset (hex)</label>
+                <div class="input-toggle-wrap">
+                    <input class="form-input" id="importTlvs" type="password" autocomplete="new-password" spellcheck="false" oninput="resetCandidate()">
+                    <button type="button" class="toggle-vis" onclick="toggleVis(this)" title="Show/Hide">&#x1F441;</button>
+                </div>
+            </div>
+            <div class="table-wrap" style="margin-bottom:14px">
+                <table>
+                    <thead><tr><th></th><th>Current</th><th>To import</th><th>Previous</th></tr></thead>
+                    <tbody id="datasetBody"></tbody>
+                </table>
+            </div>
+            <div id="importStatus" style="font-size:13px;margin-bottom:14px"></div>
+            <button type="button" class="btn btn-secondary" onclick="checkDataset()">Check</button>
+            <button type="button" class="btn btn-primary" id="importApply" onclick="applyDataset()" disabled>Import</button>
+            <button type="button" class="btn btn-secondary" id="importRestore" onclick="restoreDataset()" disabled>Restore previous</button>
+        </form>
+    </div>
+
     <!-- Form Network Section -->
     <div class="card section">
         <div class="card-header">Form New Network</div>
@@ -122,7 +147,7 @@
             </div>
             <div class="form-group" id="joinKeyGroup">
                 <p>Network-key Join saves only the channel, PAN ID and key when no active dataset exists.
-                    For full recovery, import the complete active dataset.</p>
+                    Otherwise use Active Dataset to import the complete dataset.</p>
                 <label class="form-label">Network Key (32 hex chars)</label>
                 <div class="input-toggle-wrap">
                     <input class="form-input" name="networkKey" type="password" autocomplete="new-password" pattern="[0-9A-Fa-f]{32}" required>
@@ -248,6 +273,109 @@ function scanNetworks() {
     });
 }
 
+/* ──── Active dataset import ──── */
+var _dataset = null;   /* last status from the device, without credentials */
+var _candidate = null; /* summary of the checked input */
+
+function importMessage(ok, msg) {
+    var el = document.getElementById('importStatus');
+    el.textContent = msg;
+    el.style.color = ok ? 'var(--success)' : 'var(--danger)';
+}
+
+function renderDataset() {
+    var st = _dataset || {};
+    var rows = [['Network Name', 'networkName'], ['Extended PAN ID', 'extPanId'], ['PAN ID', 'panId'],
+                ['Channel', 'channel'], ['Mesh-Local Prefix', 'meshLocalPrefix'], ['Active Timestamp', 'activeTimestamp'],
+                ['Network Key', 'networkKeySet'], ['PSKc', 'pskcSet'], ['Complete', 'complete']];
+    var cell = function(d, key) {
+        if (!d) return '-';
+        if (typeof d[key] === 'boolean') return key === 'complete' ? (d[key] ? 'yes' : 'NO') : (d[key] ? 'set' : 'missing');
+        return d[key] === undefined ? 'missing' : escapeHtml(d[key]);
+    };
+    document.getElementById('datasetBody').innerHTML = rows.map(function(row) {
+        return '<tr><td>' + row[0] + '</td><td>' + cell(st.current, row[1]) + '</td><td>' + cell(_candidate, row[1]) +
+            '</td><td>' + cell(st.previous, row[1]) + '</td></tr>';
+    }).join('');
+    var usable = !!_dataset && !st.recoveryPending && (st.storage === 'absent' || !!st.current);
+    var apply = document.getElementById('importApply');
+    apply.disabled = !usable || !_candidate;
+    apply.textContent = st.current ? 'Replace current network' : 'Join with dataset';
+    document.getElementById('importRestore').disabled = !usable || !st.previous || !st.current;
+    if (st.recoveryPending) importMessage(false, 'An unfinished dataset change needs a reboot to recover.');
+    else if (st.storage === 'unreadable') importMessage(false, 'Current dataset storage is unreadable; import is blocked.');
+}
+
+function loadDataset() {
+    /* Not apiGet: do not leave this in sessionStorage. */
+    return fetch('/dataset_import', {cache: 'no-store'}).then(function(r) { return r.json(); }).then(function(data) {
+        _dataset = data.result;
+        renderDataset();
+        return _dataset;
+    });
+}
+
+function resetCandidate() {
+    _candidate = null;
+    renderDataset();
+}
+
+function candidateHex() {
+    return document.getElementById('importTlvs').value.replace(/\s+/g, '');
+}
+
+function checkDataset() {
+    var hex = candidateHex();
+    resetCandidate();
+    apiPost('/dataset_import', {action: 'validate', dataset: hex}).then(function(res) {
+        if (hex !== candidateHex()) return; /* edited meanwhile */
+        importMessage(!res.error, res.message);
+        _candidate = res.error ? null : res.result.candidate;
+        return loadDataset();
+    }).catch(function() { importMessage(false, 'Check failed: no valid response from the device'); });
+}
+
+function networkLabel(d) {
+    return (d.networkName || 'unnamed') + ' (' + (d.extPanId || 'no Extended PAN ID') + ')';
+}
+
+function submitDataset(request, title) {
+    showBlockingOverlay(title, 'Storing and verifying the dataset...');
+    apiPost('/dataset_import', request).then(function(res) {
+        loadDataset().catch(function() {});
+        if (res.error) {
+            finishBlocking(false, res.message);
+            return;
+        }
+        document.getElementById('importForm').reset();
+        resetCandidate();
+        updateBlockingStatus('Dataset stored and verified — attaching...');
+        pollJoinState(true);
+    }).catch(function() {
+        finishBlocking(false, 'Connection lost — result unknown. Reload this page and compare the current dataset.');
+    });
+}
+
+function applyDataset() {
+    var current = _dataset && _dataset.current;
+    if (!_candidate) return;
+    var request = {action: 'join', dataset: candidateHex()};
+    if (current) {
+        if (!confirm('Replace ' + networkLabel(current) + ' with ' + networkLabel(_candidate) +
+                     '?\n\nDevices on the current network lose this border router.')) return;
+        request.action = 'replace';
+        request.revision = current.revision;
+    }
+    submitDataset(request, 'Importing Active Dataset');
+}
+
+function restoreDataset() {
+    var st = _dataset;
+    if (!st || !st.current || !st.previous) return;
+    if (!confirm('Replace ' + networkLabel(st.current) + ' with the previous ' + networkLabel(st.previous) + '?')) return;
+    submitDataset({action: 'restore', revision: st.current.revision}, 'Restoring Previous Dataset');
+}
+
 /* ──── Join ──── */
 function openJoinModal(idx) {
     document.getElementById('joinForm').reset();
@@ -297,7 +425,7 @@ var _joinPollTimer = null;
 var _joinPollCount = 0;
 var _joinPollMax = 30; /* poll for up to 60 s (30 × 2 s) */
 
-function pollJoinState() {
+function pollJoinState(stored) {
     _joinPollCount = 0;
     if (_joinPollTimer) clearInterval(_joinPollTimer);
 
@@ -306,7 +434,8 @@ function pollJoinState() {
         if (_joinPollCount > _joinPollMax) {
             clearInterval(_joinPollTimer);
             _joinPollTimer = null;
-            finishBlocking(false, 'Timed out — device may still be trying to attach');
+            finishBlocking(false, (stored ? 'Dataset is stored, but the device has not attached yet. ' : 'Timed out — ') +
+                'device may still be trying to attach');
             return;
         }
         apiGet('/node/state').then(function(state) {
@@ -315,7 +444,9 @@ function pollJoinState() {
             if (role === 'child' || role === 'router' || role === 'leader') {
                 clearInterval(_joinPollTimer);
                 _joinPollTimer = null;
-                finishBlocking(true, 'Joined successfully — role: ' + role);
+                finishBlocking(true, stored && role === 'leader'
+                    ? 'Dataset stored. This device is leader: no other router of that network may be in range.'
+                    : 'Joined successfully — role: ' + role);
                 document.getElementById('scanStatus').textContent = 'Joined — role: ' + role;
                 document.getElementById('scanStatus').style.color = 'var(--success)';
             }
@@ -338,9 +469,21 @@ function formNetwork() {
         defaultRoute: form.defaultRoute.checked ? 1 : 0
     };
 
+    loadDataset().then(function(st) {
+        if (st.current) {
+            if (!confirm('Replace ' + networkLabel(st.current) + ' with a new network?\n\n' +
+                         'Devices on the current network lose this border router.')) return;
+            data.replaceRevision = st.current.revision;
+        }
+        submitForm(data);
+    }).catch(function() { showToast('Could not read the current dataset', 'error'); });
+}
+
+function submitForm(data) {
     showBlockingOverlay('Forming Thread Network', 'Submitting form request...');
 
     apiPost('/form_network', data).then(function(res) {
+        loadDataset().catch(function() {});
         if (res.error) {
             finishBlocking(false, 'Formation failed: ' + (res.message || 'Unknown error'));
         } else {
@@ -381,6 +524,9 @@ function pollFormState() {
         }).catch(function() { /* ignore transient errors */ });
     }, 2000);
 }
+
+renderDataset();
+loadDataset().catch(function() { importMessage(false, 'Could not read the current dataset'); });
 </script>
 </body>
 </html>

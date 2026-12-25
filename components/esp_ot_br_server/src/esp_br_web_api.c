@@ -366,7 +366,9 @@ void handle_ot_resource_node_set_dataset_request(const cJSON *request, cJSON *lo
     }
 
     if (strcmp(dataset_type, ESP_OT_DATASET_TYPE_ACTIVE) == 0) {
-        ERROR_EXIT(otDatasetSetActiveTlvs(ins, &datasetTlvs), exit, API_TAG, "Cannot set Active DatasetTlvs");
+        esp_br_dataset_result_t result;
+        ERROR_EXIT(esp_br_dataset_apply(ins, &datasetTlvs, ESP_BR_DATASET_WRITE, NULL, &result), exit, API_TAG,
+                   "Cannot set Active DatasetTlvs");
     } else if (strcmp(dataset_type, ESP_OT_DATASET_TYPE_PENDING) == 0) {
         ERROR_EXIT(otDatasetSetPendingTlvs(ins, &datasetTlvs), exit, API_TAG, "Cannot set Pending DatasetTlvs");
     } else {
@@ -428,7 +430,6 @@ static esp_err_t get_openthread_information_properties(otInstance *ins, thread_i
     ot_info->version = (char *)otGetVersionString(); /* 1. version */
     ot_info->version_api = OPENTHREAD_API_VERSION;   /* 2. version_api */
     ot_info->role = otThreadGetDeviceRole(ins);      /* 3. role */
-    otThreadGetPskc(ins, &ot_info->PSKc);            /* 4. PSKc */
     return ESP_OK;
 }
 
@@ -604,40 +605,153 @@ otError handle_openthread_form_network_request(const cJSON *request, cJSON *log)
 
     otInstance *ins = esp_openthread_get_instance();
     otOperationalDataset dataset;
+    otOperationalDatasetTlvs candidate;
+    esp_br_dataset_result_t result = {.message = "Form Network: Failure"};
+    const char *revision = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(request, "replaceRevision"));
     add_prefix_field(param.on_mesh_prefix);
 
     esp_openthread_lock_acquire(portMAX_DELAY);
     ret = OT_ERROR_FAILED;
-    ERROR_EXIT(otThreadSetEnabled(ins, false), exit, API_TAG, "Failed to stop Thread");
-    ESP_LOGI(API_TAG, "thread stop");
-
-    ERROR_EXIT(otIp6SetEnabled(ins, false), exit, API_TAG, "Failed to execute config down");
-    ESP_LOGI(API_TAG, "ifconfig down");
-
     ERROR_EXIT(otDatasetCreateNewNetwork(ins, &dataset), exit, API_TAG, "Failed to create new network");
     dataset.mNetworkName = param.network_name;
     dataset.mNetworkKey = param.network_key;
     dataset.mChannel = param.channel;
     dataset.mExtendedPanId = param.extended_panid;
     dataset.mPanId = param.panid;
-    ESP_LOGI(API_TAG, "dataset init new");
+    otDatasetConvertToTlvs(&dataset, &candidate);
 
-    ERROR_EXIT(otDatasetSetActive(ins, &dataset), exit, API_TAG, "Failed to set active dataset");
-    ESP_LOGI(API_TAG, "dataset submit active");
-
-    ERROR_EXIT(otIp6SetEnabled(ins, true), exit, API_TAG, "Failed to execute ifconfig up");
-    ESP_LOGI(API_TAG, "ifconfig up");
-
-    ERROR_EXIT(otThreadSetEnabled(ins, true), exit, API_TAG, "Failed to start thread");
-    ESP_LOGI(API_TAG, "thread start");
-
-    ret = OT_ERROR_NONE;
+    // Without a revision Form is allowed only when no active dataset exists.
+    ret = esp_br_dataset_apply(ins, &candidate, revision ? ESP_BR_DATASET_REPLACE : ESP_BR_DATASET_JOIN, revision,
+                               &result);
 exit:
     esp_openthread_lock_release();
-    if (ret == OT_ERROR_NONE)
-        cJSON_SetValuestring(log, "Submit successful, forming...");
-    else
-        cJSON_SetValuestring(log, "Form Network: Failure");
+    cJSON_SetValuestring(log, ret == OT_ERROR_NONE ? "Submit successful, forming..." : result.message);
+    return ret;
+}
+
+/*----------------------------------------------------------------------
+                       import active dataset
+----------------------------------------------------------------------*/
+// Network Key and PSKc are reported only as present or absent.
+static cJSON *dataset_summary(const otOperationalDatasetTlvs *tlvs)
+{
+    otOperationalDataset dataset;
+    char text[OT_IP6_PREFIX_STRING_SIZE];
+    char revision[ESP_BR_DATASET_REVISION_SIZE];
+
+    if (otDatasetParseTlvs(tlvs, &dataset) != OT_ERROR_NONE ||
+        esp_br_dataset_revision(tlvs, revision) != OT_ERROR_NONE) {
+        return NULL;
+    }
+    static const otPskc no_pskc;
+    bool key = esp_br_dataset_has_network_key(tlvs);
+    bool pskc = dataset.mComponents.mIsPskcPresent && memcmp(&dataset.mPskc, &no_pskc, sizeof(no_pskc)) != 0;
+    cJSON *summary = cJSON_CreateObject();
+    if (dataset.mComponents.mIsNetworkNamePresent) {
+        cJSON_AddStringToObject(summary, "networkName", dataset.mNetworkName.m8);
+    }
+    if (dataset.mComponents.mIsExtendedPanIdPresent) {
+        hex_to_string(dataset.mExtendedPanId.m8, text, OT_EXT_PAN_ID_SIZE);
+        cJSON_AddStringToObject(summary, "extPanId", text);
+    }
+    if (dataset.mComponents.mIsPanIdPresent) {
+        snprintf(text, sizeof(text), "0x%04x", dataset.mPanId);
+        cJSON_AddStringToObject(summary, "panId", text);
+    }
+    if (dataset.mComponents.mIsChannelPresent) {
+        cJSON_AddNumberToObject(summary, "channel", dataset.mChannel);
+    }
+    if (dataset.mComponents.mIsMeshLocalPrefixPresent) {
+        otIp6Prefix prefix = {.mLength = OT_IP6_PREFIX_SIZE * 8};
+        memcpy(prefix.mPrefix.mFields.m8, dataset.mMeshLocalPrefix.m8, OT_IP6_PREFIX_SIZE);
+        otIp6PrefixToString(&prefix, text, sizeof(text));
+        cJSON_AddStringToObject(summary, "meshLocalPrefix", text);
+    }
+    if (dataset.mComponents.mIsActiveTimestampPresent) {
+        cJSON_AddNumberToObject(summary, "activeTimestamp", (double)dataset.mActiveTimestamp.mSeconds);
+    }
+    cJSON_AddBoolToObject(summary, "networkKeySet", key);
+    cJSON_AddBoolToObject(summary, "pskcSet", pskc);
+    cJSON_AddBoolToObject(summary, "complete", key && otDatasetIsValid(tlvs, true));
+    cJSON_AddStringToObject(summary, "revision", revision);
+    return summary;
+}
+
+cJSON *handle_openthread_dataset_status_request(void)
+{
+    static const char *const storage[] = {"present", "absent", "unreadable"};
+    otOperationalDatasetTlvs tlvs;
+    cJSON *status = cJSON_CreateObject();
+
+    esp_openthread_lock_acquire(portMAX_DELAY);
+    otInstance *ins = esp_openthread_get_instance();
+    otError error = esp_br_read_active_dataset(ins, &tlvs);
+    cJSON_AddStringToObject(status, "storage", storage[error == OT_ERROR_NONE ? 0 : error == OT_ERROR_NOT_FOUND ? 1 : 2]);
+    if (error == OT_ERROR_NONE) {
+        cJSON_AddItemToObject(status, "current", dataset_summary(&tlvs));
+    }
+    error = esp_br_dataset_previous(&tlvs);
+    cJSON_AddBoolToObject(status, "recoveryPending", error == OT_ERROR_INVALID_STATE);
+    if (error == OT_ERROR_NONE) {
+        cJSON_AddItemToObject(status, "previous", dataset_summary(&tlvs));
+    }
+    cJSON_AddStringToObject(status, "role", s_ot_state[otThreadGetDeviceRole(ins)]);
+    esp_openthread_lock_release();
+    return status;
+}
+
+otError handle_openthread_dataset_import_request(const cJSON *request, cJSON **response, cJSON *log)
+{
+    static const char *const outcomes[] = {"rejected", "applied", "rolled_back", "recovery_pending"};
+    const char *action = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(request, "action"));
+    const char *revision = cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(request, "revision"));
+    otOperationalDatasetTlvs candidate;
+    esp_br_dataset_result_t result = {.outcome = ESP_BR_DATASET_REJECTED};
+    otError ret = OT_ERROR_INVALID_ARGS;
+    bool restore = action && strcmp(action, "restore") == 0;
+    bool validate = action && strcmp(action, "validate") == 0;
+    bool join = action && strcmp(action, "join") == 0;
+
+    *response = cJSON_CreateObject();
+    if (!restore && !validate && !join && !(action && strcmp(action, "replace") == 0)) {
+        cJSON_SetValuestring(log, "Action must be validate, join, replace or restore");
+        return ret;
+    }
+    if (!restore) {
+        ret = esp_br_dataset_decode(cJSON_GetStringValue(cJSON_GetObjectItemCaseSensitive(request, "dataset")),
+                                    &candidate, result.message);
+        if (ret != OT_ERROR_NONE) {
+            cJSON_SetValuestring(log, result.message);
+            return ret;
+        }
+    }
+
+    esp_openthread_lock_acquire(portMAX_DELAY);
+    otInstance *ins = esp_openthread_get_instance();
+    if (restore && (ret = esp_br_dataset_previous(&candidate)) != OT_ERROR_NONE) {
+        snprintf(result.message, sizeof(result.message), "No previous dataset is available to restore");
+        ret = OT_ERROR_INVALID_STATE;
+    } else if (validate) {
+        ret = esp_br_dataset_check(ins, &candidate, result.message);
+        if (ret == OT_ERROR_NONE) {
+            snprintf(result.message, sizeof(result.message), "Dataset is complete and valid; nothing was changed");
+        }
+    } else {
+        ret = esp_br_dataset_apply(ins, &candidate, join ? ESP_BR_DATASET_JOIN : ESP_BR_DATASET_REPLACE, revision,
+                                   &result);
+    }
+    if (ret == OT_ERROR_NONE) {
+        cJSON_AddItemToObject(*response, "candidate", dataset_summary(&candidate));
+    }
+    // Persistence is proven here. Attachment is not; clients poll the role.
+    cJSON_AddBoolToObject(*response, "persisted", result.outcome == ESP_BR_DATASET_APPLIED);
+    if (!validate) {
+        cJSON_AddStringToObject(*response, "outcome", outcomes[result.outcome]);
+    }
+    cJSON_AddStringToObject(*response, "role", s_ot_state[otThreadGetDeviceRole(ins)]);
+    esp_openthread_lock_release();
+    memset(&candidate, 0, sizeof(candidate));
+    cJSON_SetValuestring(log, result.message);
     return ret;
 }
 
@@ -718,7 +832,7 @@ otError handle_openthread_join_network_request(const cJSON *request, cJSON *log)
         if (read_error != OT_ERROR_NOT_FOUND) {
             esp_openthread_lock_release();
             cJSON_SetValuestring(log, read_error == OT_ERROR_NONE
-                ? "Join blocked: active dataset exists. Use full dataset recovery."
+                ? "Join blocked: active dataset exists. Use dataset import."
                 : "Join blocked: cannot verify active dataset storage.");
             return read_error == OT_ERROR_NONE ? OT_ERROR_INVALID_STATE : read_error;
         }
@@ -738,6 +852,15 @@ otError handle_openthread_join_network_request(const cJSON *request, cJSON *log)
         ERROR_EXIT(otIp6SetEnabled(ins, true), exit, API_TAG, "Failed to set ifconfig up");
     } else if ((!memcmp(param.credentialType, CREDENTIAL_TYPE_PSKD, sizeof(CREDENTIAL_TYPE_PSKD)))) {
         esp_openthread_lock_acquire(portMAX_DELAY);
+
+        // Commissioning also overwrites the active dataset.
+        otOperationalDatasetTlvs active;
+        otError read_error = esp_br_read_active_dataset(ins, &active);
+        if (read_error != OT_ERROR_NOT_FOUND) {
+            esp_openthread_lock_release();
+            cJSON_SetValuestring(log, "Join blocked: active dataset exists or cannot be verified. Use dataset import.");
+            return read_error == OT_ERROR_NONE ? OT_ERROR_INVALID_STATE : read_error;
+        }
 
         ERROR_EXIT(otIp6SetEnabled(ins, false), exit, API_TAG, "Failed to set ifconfig down");
         ERROR_EXIT(otIp6SetEnabled(ins, true), exit, API_TAG, "Failed to set ifconfig up");

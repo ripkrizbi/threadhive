@@ -68,6 +68,11 @@ void tcp_cli_start(void);
 // Called with the OT lock held. Keep infrastructure available for recovery.
 static void start_thread_from_settings(void)
 {
+    if (esp_br_dataset_recover(esp_openthread_get_instance()) != OT_ERROR_NONE) {
+        ESP_LOGE(TAG, "Interrupted dataset change not recovered; Thread startup deferred");
+        return;
+    }
+
     otOperationalDatasetTlvs dataset;
     otError error =
         esp_br_read_active_dataset(esp_openthread_get_instance(), &dataset);
@@ -76,7 +81,23 @@ static void start_thread_from_settings(void)
         ESP_LOGE(TAG, "Active dataset read failed (%d); Thread startup deferred", error);
         return;
     }
-    if (error == OT_ERROR_NOT_FOUND) {
+    if (error == OT_ERROR_NONE) {
+        if (!esp_br_dataset_has_network_key(&dataset)) {
+            ESP_LOGE(TAG, "Active dataset has no Network Key; Thread startup deferred");
+            return;
+        }
+        // Instance initialization already applied this dataset. Saving it again
+        // would destroy and re-import its keys on every boot, and a power loss in
+        // between would lose them.
+        otInstance *instance = esp_openthread_get_instance();
+        if (otIp6SetEnabled(instance, true) != OT_ERROR_NONE ||
+            otThreadSetEnabled(instance, true) != OT_ERROR_NONE) {
+            ESP_LOGE(TAG, "Thread auto-start failed");
+        }
+        return;
+    }
+
+    {
         otOperationalDataset new_dataset;
 
         error = otDatasetCreateNewNetwork(
@@ -122,7 +143,7 @@ static void ot_br_init(void *ctx)
 
     /*
      * Start Thread independently of infrastructure availability.
-     * donglem_backbone will initialise/deinitialise border-routing
+     * donglem_backbone will manage border-routing
      * services whenever a usable backbone appears.
      */
     esp_openthread_lock_acquire(portMAX_DELAY);
