@@ -50,7 +50,8 @@ for option, expected in {
     'COMPILER_OPTIMIZATION_ASSERTIONS_ENABLE': True,
 }.items():
     require(config.get(option) == expected, 'Unexpected config: ' + option)
-for option in ('AUTO_UPDATE_RCP', 'OPENTHREAD_RCP_COMMAND', 'EXAMPLE_WIFI_SSID', 'EXAMPLE_WIFI_PASSWORD'):
+for option in ('AUTO_UPDATE_RCP', 'OPENTHREAD_RCP_COMMAND', 'OPENTHREAD_RX_ON_WHEN_IDLE',
+               'EXAMPLE_WIFI_SSID', 'EXAMPLE_WIFI_PASSWORD'):
     require(not config.get(option), 'Expected unset or empty: ' + option)
 
 cmd = shlex.split(entry['command'])

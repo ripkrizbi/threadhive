@@ -122,3 +122,7 @@ CONFIG_APP_REPRODUCIBLE_BUILD=y
 CONFIG_OPENTHREAD_RCP_COMMAND=n
 CONFIG_EXAMPLE_WIFI_SSID=""
 CONFIG_EXAMPLE_WIFI_PASSWORD=""
+# The SONOFF EFR32MG24 RCP (Silicon Labs 2.4.5) does not implement this optional
+# radio capability. The host otherwise requires it and aborts at boot. OpenThread
+# handles the sleep transitions itself, and an FTD/BR keeps its receiver on.
+CONFIG_OPENTHREAD_RX_ON_WHEN_IDLE=n
