@@ -1,5 +1,5 @@
 /*
- * Transactional active dataset replacement (issue #1).
+ * Transactional active dataset replacement.
  *
  * A single NVS blob holds the prior dataset and a state. It is PENDING from
  * before the first mutation until the candidate has been read back and Thread
