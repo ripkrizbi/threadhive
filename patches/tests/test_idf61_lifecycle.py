@@ -1,4 +1,4 @@
-"""Host regressions for #5 and #12. Extract pinned code, fake hardware boundaries."""
+"""Host regressions for the v6.1.1 lifecycle. Extract pinned code, fake hardware boundaries."""
 from pathlib import Path
 import subprocess
 import sys

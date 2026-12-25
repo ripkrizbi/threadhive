@@ -1,4 +1,4 @@
-"""Run #13's unchanged regression on an integration overlay with managed cJSON."""
+"""Run the dataset guard regression against managed cJSON."""
 from pathlib import Path
 import subprocess
 import sys

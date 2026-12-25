@@ -1,0 +1,4 @@
+#pragma once
+#include "esp_event.h"
+extern esp_event_base_t WIFI_EVENT;
+enum{WIFI_EVENT_STA_CONNECTED=4,WIFI_EVENT_STA_DISCONNECTED=5,WIFI_EVENT_AP_START=12,WIFI_EVENT_AP_STOP=13};
