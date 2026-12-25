@@ -124,11 +124,23 @@ for pcb, field, value in [('raw_pcb', field, value) for field, value in
     require(result.returncode and f'archive {pcb}.{field}' in result.stderr, 'PCB mutation survived')
 print('PASS all eight PCB offset mutation controls')
 
-# Linker wrapping must reach both private archive call sites in the actual ELF.
-for function, wrapper in {
-    'esp_openthread_border_router_init': '__wrap_otSetStateChangedCallback',
-    'esp_openthread_border_router_state_callback': '__wrap_nat64_init',
+# Linker wrapping must reach every private archive call site in the actual ELF.
+GETTER = '__wrap_esp_openthread_get_lwip_backbone_netif'
+for function, wrappers in {
+    'esp_openthread_border_router_init': ['__wrap_otSetStateChangedCallback',
+                                          '__wrap_esp_openthread_multicast_router_init'],
+    'esp_openthread_border_router_state_callback': ['__wrap_nat64_init'],
+    'esp_openthread_multicast_router_init': ['__wrap_esp_netif_tcpip_exec'],
+    'esp_openthread_multicast_router_deinit': ['__wrap_esp_netif_tcpip_exec'],
+    'lwip_hook_ip6_input': [GETTER],
+    'leave_multicast_group_on_backbone_netif': [GETTER],
+    'esp_openthread_multicast_listener_add': [GETTER],
+    'send_mldv2_report_netif': [GETTER],
+    'esp_openthread_probe_backbone_listeners': [GETTER],
+    'multicast_router_init_on_lwip_task': [GETTER],
 }.items():
     linked = output(prefix+'objdump', '-d', '--disassemble='+function, build / 'esp_ot_br.elf')
-    require('<'+wrapper+'>' in linked, 'Missing archive interception: '+function)
-print('PASS linked BR callback capture and NAT64 error propagation')
+    for wrapper in wrappers:
+        require('<'+wrapper+'>' in linked, f'Missing archive interception: {function} -> {wrapper}')
+    require('<esp_openthread_get_lwip_backbone_netif>' not in linked, 'Unwrapped backbone getter: '+function)
+print('PASS linked BR callback capture, NAT64 error propagation and multicast lifetime gate')

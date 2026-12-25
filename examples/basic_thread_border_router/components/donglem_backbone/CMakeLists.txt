@@ -16,5 +16,11 @@ idf_component_register(
 )
 
 
-# Capture only the BR init registration; retain the exact pinned archive.
-target_link_libraries(${COMPONENT_LIB} INTERFACE "-Wl,--wrap=otSetStateChangedCallback" "-Wl,--wrap=nat64_init")
+# Intercept only what idf61_binding.h documents; retain the exact pinned archive.
+target_link_libraries(${COMPONENT_LIB} INTERFACE
+    "-Wl,--wrap=otSetStateChangedCallback"
+    "-Wl,--wrap=nat64_init"
+    "-Wl,--wrap=esp_openthread_get_lwip_backbone_netif"
+    "-Wl,--wrap=esp_openthread_multicast_router_init"
+    "-Wl,--wrap=esp_openthread_multicast_router_deinit"
+    "-Wl,--wrap=esp_netif_tcpip_exec")

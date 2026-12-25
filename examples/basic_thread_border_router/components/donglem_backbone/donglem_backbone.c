@@ -395,6 +395,7 @@ static void reconcile_backbone(void)
         goto fault;
     }
     if (!preferred) {
+        withdraw_backbone_router(instance);
         ESP_LOGI(TAG, "No backbone, local Thread remains enabled");
         esp_openthread_lock_release();
         return;
@@ -430,6 +431,7 @@ fault:
     // Initial init can enable routing/DNS before failing. Apply the same safe
     // state to initial and later failures. No retry, reboot, or full BR deinit.
     ESP_ERROR_CHECK_WITHOUT_ABORT(suspend_infrastructure(instance));
+    withdraw_backbone_router(instance);
     ESP_LOGE(TAG, "Backbone binding fault (%s); local Thread retained, manual recovery required", esp_err_to_name(err));
     esp_openthread_lock_release();
 }

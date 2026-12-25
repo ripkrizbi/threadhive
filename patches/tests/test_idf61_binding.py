@@ -27,6 +27,8 @@ preamble = r'''
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
+#include <map>
+#include <set>
 using otInstance = int;
 using esp_netif_t = int;
 using esp_err_t = int;
@@ -34,6 +36,11 @@ using otError = int;
 using TickType_t = int;
 using BaseType_t = int;
 using otChangedFlags = unsigned;
+using TaskHandle_t = int;
+using esp_netif_callback_fn = int (*)(void*);
+struct otBackboneRouterConfig { unsigned mServer16, mReregistrationDelay, mMlrTimeout; unsigned char mSequenceNumber; };
+enum {OT_BACKBONE_ROUTER_STATE_DISABLED, BBR_SECONDARY, BBR_PRIMARY};
+enum {OT_CHANGED_THREAD_NETIF_STATE=1<<24, OT_CHANGED_THREAD_BACKBONE_ROUTER_STATE=1<<25};
 using otStateChangedCallback = void (*)(unsigned, void*);
 struct otIp6Prefix {};
 enum {ESP_OK, ESP_FAIL, ESP_ERR_INVALID_STATE, OT_ERROR_INVALID_STATE};
@@ -62,21 +69,49 @@ preamble += r'''
 int eth=1, sta=2, starts, switches, stops, mc_starts, mc_stops, clears, routes;
 int *preferred, *s_active, *s_bound, *selected, *tcp_bound, *icmp_bound;
 bool s_binding_fault, s_trel_restore_pending, trel=true, dns, routing;
-bool forwarding, listener, pcb_live, nat64_up, nat64_initialized, infra_initialized;
+bool forwarding, listener, nat64_up, nat64_initialized, infra_initialized;
 int sessions, fault, state_calls, replays;
 otStateChangedCallback installed;
 void *installed_context;
 std::deque<void(*)()> queued;
+// Archive multicast state. The PCB pointer dangles after free; it is never NULLed.
+enum {PCB_NULL, PCB_LIVE, PCB_FREED} pcb;
+int *lw_netif, thread_netif; // lwIP backbone netif: set by infra init, never cleared
+std::map<int*, std::set<int>> lists;
+void use_pcb() { assert(current==2 && pcb==PCB_LIVE); }
+// OpenThread Backbone Router, Leader view, listener table and one Thread device.
+int bbr, netdata=-1, leader_view=-1, device_seq=-1, probes;
+unsigned char bbr_seq=125;
+bool bbr_signal, table;
+struct netif;
+int *__wrap_esp_openthread_get_lwip_backbone_netif();
+int *__real_esp_openthread_get_lwip_backbone_netif() { return lw_netif; }
+int __wrap_esp_netif_tcpip_exec(int (*)(void*), void*);
+int __wrap_esp_openthread_multicast_router_init();
+void __wrap_esp_openthread_multicast_router_deinit();
+void listener_add(int *n) {
+    assert(current==2);
+    if(lists[n].insert(1).second && n!=__wrap_esp_openthread_get_lwip_backbone_netif()) use_pcb();
+}
+void thread_add() { listener_add(&thread_netif); }
+void mld_input(int *n) { // MLD join, then a query, on infrastructure interface n
+    if(__wrap_esp_openthread_get_lwip_backbone_netif()!=n) return;
+    listener_add(n);
+    bool any=false;
+    for(auto &x: lists) any|=!x.second.empty();
+    if(any) use_pcb();
+}
 void ot_owned() { assert(current==1 && outer==1 && inner==1); }
 void packet() {
     assert(current==2);
-    if (forwarding) assert(pcb_live);
+    if (forwarding) use_pcb();
+    mld_input(&eth); mld_input(&sta);
     // Thread transmit can take the task lock, but never the outer lock.
     assert(esp_openthread_task_switching_lock_acquire(99));
     esp_openthread_task_switching_lock_release();
 }
-void probe() { assert(current==2 && pcb_live); }
-int esp_netif_tcpip_exec(int (*f)(void*), void *ctx) {
+void probe() { use_pcb(); ++probes; }
+int __real_esp_netif_tcpip_exec(int (*f)(void*), void *ctx) {
     assert(outer==1 && !inner && current==1);
     current=2;
     while(!queued.empty()) { auto q=queued.front(); queued.pop_front(); q(); }
@@ -88,7 +123,7 @@ int esp_netif_tcpip_exec(int (*f)(void*), void *ctx) {
 }
 int rpc(int (*f)(void*)) {
     ot_owned(); esp_openthread_task_switching_lock_release();
-    int err=esp_netif_tcpip_exec(f,nullptr);
+    int err=__wrap_esp_netif_tcpip_exec(f,nullptr);
     assert(esp_openthread_task_switching_lock_acquire(99)); return err;
 }
 int *esp_openthread_get_instance() { return &instance; }
@@ -116,6 +151,20 @@ void otRemoveStateChangeCallback(int*,otStateChangedCallback cb,void *ctx) {
 }
 void otBackboneRouterSetMulticastListenerCallback(int*,void*,void*) { ot_owned(); listener=false; }
 void esp_openthread_multicast_forwarding_set_enabled(bool x) { ot_owned(); forwarding=x; }
+void bbr_state(int x) { if(bbr!=x) { bbr=x; bbr_signal=true; } }
+int otBackboneRouterGetState(int*) { ot_owned(); return bbr; }
+void otBackboneRouterSetEnabled(int*,bool x) {
+    ot_owned();
+    if(x==!!bbr) return;
+    netdata=x ? bbr_seq : -1;
+    bbr_state(x ? BBR_SECONDARY : 0);
+}
+void otBackboneRouterGetConfig(int*,otBackboneRouterConfig *c) { ot_owned(); *c={0,5,3600,bbr_seq}; }
+int otBackboneRouterSetConfig(int*,const otBackboneRouterConfig *c) {
+    ot_owned(); assert(c->mReregistrationDelay==5 && c->mMlrTimeout==3600);
+    bbr_seq=c->mSequenceNumber; if(bbr) netdata=bbr_seq;
+    return 0;
+}
 int __wrap_nat64_init();
 int __real_nat64_init() {
     // The pinned implementation does not support repeated initialization while up.
@@ -129,33 +178,46 @@ int __real_nat64_init() {
 bool *nat64_netif_get() { return &nat64_up; }
 bool netif_is_up(bool *p) { return *p; }
 int otBorderRoutingGetNat64Prefix(int*,otIp6Prefix*) { return infra_initialized ? 0 : ESP_FAIL; }
-void archive_state(unsigned,void*) {
+void archive_state(unsigned flags,void*) {
     ot_owned(); ++state_calls;
     if (infra_initialized && (!nat64_initialized || !nat64_up)) {
         if (!__wrap_nat64_init()) nat64_initialized=true;
     }
-    // Model later BBR state changes: can enable forwarding and queue a probe.
-    forwarding=true;
-    queued.push_back(probe);
+    if(flags & OT_CHANGED_THREAD_NETIF_STATE) otBackboneRouterSetEnabled(&instance,true);
+    if(flags & OT_CHANGED_THREAD_BACKBONE_ROUTER_STATE) {
+        forwarding=bbr==BBR_PRIMARY;
+        if(forwarding) queued.push_back(probe);
+    }
 }
 int __wrap_otSetStateChangedCallback(int*,otStateChangedCallback,void*);
-int esp_openthread_multicast_router_init() {
+int multicast_deinit(void*) {
+    assert(pcb==PCB_LIVE); pcb=PCB_FREED;
+    // Old backbone still up: leaving a Thread listener's group sends a report.
+    if(lists[&thread_netif].size() && __wrap_esp_openthread_get_lwip_backbone_netif()) use_pcb();
+    lists.clear(); return 0;
+}
+int __real_esp_openthread_multicast_router_init() {
     ot_owned(); ++mc_starts;
     int err=rpc(+[](void*) -> int {
-        pcb_live=true;
-        if(fault==4) { pcb_live=false; return ESP_FAIL; } // archive freed, pointers dangling
+        pcb=PCB_LIVE;
+        if(fault==4) { multicast_deinit(nullptr); return ESP_FAIL; }
+        assert(__wrap_esp_openthread_get_lwip_backbone_netif()==selected); // joins router groups
         return ESP_OK;
     });
     if(err) return err;
-    listener=true; ++replays; forwarding=true; return 0;
+    listener=true; ++replays;
+    if(table) queued.push_back(thread_add);
+    if(bbr==BBR_PRIMARY) forwarding=true;
+    return 0;
 }
-void esp_openthread_multicast_router_deinit() {
+void __real_esp_openthread_multicast_router_deinit() {
     ot_owned(); assert(!listener && !installed && !forwarding);
-    rpc(+[](void*) -> int { assert(pcb_live); pcb_live=false; ++mc_stops; return 0; });
+    rpc(multicast_deinit); ++mc_stops;
 }
 int esp_openthread_infra_if_deinit() { ot_owned(); assert(!routing && !trel); ++stops; return fault==5 ? ESP_FAIL : ESP_OK; }
 int esp_openthread_infra_if_init(void *n) {
     ot_owned(); assert(n==selected && !routes); ++switches;
+    rpc(+[](void*) -> int { lw_netif=selected; return 0; });
     infra_initialized=true; routing=true; return fault==3 ? ESP_FAIL : ESP_OK;
 }
 int esp_openthread_border_router_init() {
@@ -163,32 +225,72 @@ int esp_openthread_border_router_init() {
     if(fault==2) return ESP_FAIL; // resolver failed before registration
     assert(!__wrap_otSetStateChangedCallback(&instance,archive_state,nullptr));
     int err=esp_openthread_infra_if_init(selected);
-    if(!err) err=esp_openthread_multicast_router_init();
+    if(!err) err=__wrap_esp_openthread_multicast_router_init();
     if(!err) dns=true;
     return err;
 }
 '''
 header=(app/'idf61_binding.h').read_text()
-adapter=header[header.index('// One registration'):]
+adapter=header[header.index('// One registration'):].replace('struct netif *','int *')
+adapter='''
+#define esp_openthread_multicast_router_init __wrap_esp_openthread_multicast_router_init
+#define esp_openthread_multicast_router_deinit __wrap_esp_openthread_multicast_router_deinit
+#define esp_netif_tcpip_exec __wrap_esp_netif_tcpip_exec
+'''+adapter
 manager=fn(app/'donglem_backbone.c','static void reconcile_backbone')
 tests=r'''
 void poll_state() {
     assert(esp_openthread_lock_acquire(99));
-    if(installed) installed(0,installed_context);
+    // OpenThread main loop: Network Data and state events, any time later.
+    for(int i=0;i<2;i++) {
+        if(leader_view!=netdata) {
+            leader_view=netdata;
+            if(bbr && netdata>=0) bbr_state(BBR_PRIMARY);
+        }
+        if(bbr_signal && !bbr) table=false;
+        if(bbr==BBR_PRIMARY && device_seq!=netdata) { // device registers its listener again
+            device_seq=netdata;
+            if(!table && listener) queued.push_back(thread_add);
+            table=true;
+        }
+        // Bound: only real changes; the Thread interface came up long before.
+        // A callback left attached without a backbone may still see any event.
+        unsigned flags=bbr_signal ? OT_CHANGED_THREAD_BACKBONE_ROUTER_STATE : 0;
+        if(!s_active) flags=OT_CHANGED_THREAD_NETIF_STATE|OT_CHANGED_THREAD_BACKBONE_ROUTER_STATE;
+        bbr_signal=false;
+        if(installed) installed(flags,installed_context);
+    }
+    if(!queued.empty() || installed) {
+        esp_openthread_task_switching_lock_release();
+        __real_esp_netif_tcpip_exec(+[](void*) -> int { return 0; },nullptr);
+        assert(esp_openthread_task_switching_lock_acquire(99));
+    }
     esp_openthread_lock_release();
 }
+void check_backbone_router() {
+    if(s_active) {
+        assert(bbr==BBR_PRIMARY && netdata==bbr_seq && forwarding && table);
+        assert(lists[&thread_netif].size());
+    } else {
+        assert(!bbr && netdata<0 && !forwarding && !table && lists.empty());
+    }
+}
 void move_to(int *n) {
-    int old_clears=clears;
+    int old_clears=clears, old_probes=probes;
+    bool swap=n && s_active && n!=s_active;
+    int old_seq=bbr_seq;
     int *old=s_active;
     preferred=n; reconcile_backbone();
     assert(!outer && !inner && !s_binding_fault && s_active==n);
     assert(routing==!!n && trel==!!n && dns==!!n);
-    assert(nat64_up==!!n && pcb_live==!!n && listener==!!n);
+    assert(nat64_up==!!n && (pcb==PCB_LIVE)==!!n && listener==!!n);
     assert(!!installed==!!n);
+    if(swap) assert(bbr==BBR_PRIMARY && forwarding && bbr_seq==old_seq);
     if(n) { assert(tcp_bound==n && icmp_bound==n); }
     if(n!=old) { assert(!sessions && !routes && clears>old_clears); }
     if(!n) { poll_state(); assert(!forwarding && queued.empty()); }
-    if(n) { sessions=3; routes=2; poll_state(); }
+    if(n) { sessions=3; routes=2; poll_state(); if(n!=old) assert(probes>old_probes); }
+    check_backbone_router();
 }
 int main(int argc,char **argv) {
     int fail=argc>1 ? std::atoi(argv[1]) : 0;
@@ -200,13 +302,19 @@ int main(int argc,char **argv) {
             move_to(&sta); move_to(&eth);
         }
         assert(starts==1 && replays==mc_starts && mc_starts>300 && mc_stops>=300);
+        // Loss and recovery before OpenThread processes either event.
+        for(int i=0;i<300;i++) {
+            preferred=nullptr; reconcile_backbone(); preferred=&eth; reconcile_backbone();
+            poll_state(); check_backbone_router();
+        }
         move_to(nullptr);
-        puts("PASS 100 cycles: lwIP context, lock ownership, sessions, raw bindings, routes, multicast lifetime/replay");
+        puts("PASS 100 cycles: lwIP context, lock ownership, sessions, raw bindings, routes, multicast lifetime/replay, Backbone Router state");
     } else {
         if(!first) move_to(&eth);
         fault=fail; preferred=&sta; reconcile_backbone();
         assert(s_binding_fault && !s_active && !routing && !dns && !trel);
         assert(!nat64_up && !sessions && !routes && !listener && !forwarding && !installed);
+        assert(!bbr && netdata<0 && pcb!=PCB_LIVE);
         int before=starts+switches;
         for(int i=0;i<10;i++) { poll_state(); reconcile_backbone(); }
         assert(!outer && !inner && !forwarding && starts+switches==before && queued.empty());
@@ -214,6 +322,17 @@ int main(int argc,char **argv) {
 }
 '''
 mutations={
+    'P1: backbone reported without PCBs': ('return s_multicast_pcbs_alive ?', 'return true ?'),
+    'P1: separate callback opens the gate early': ('    s_multicast_call_init = true;', '    s_multicast_pcbs_alive = true;\n    s_multicast_call_init = true;'),
+    'P1: teardown leaves the gate open': ('    s_multicast_pcbs_alive = call->init;', '    s_multicast_pcbs_alive = true;'),
+    'P1: failed init leaves the gate open': ('        s_multicast_pcbs_alive = false;', ''),
+    'P2: gate closes after teardown': ('    s_multicast_pcbs_alive = call->init;\n    esp_err_t err = call->fn(call->ctx);', '    if (call->init) s_multicast_pcbs_alive = true;\n    esp_err_t err = call->fn(call->ctx);\n    s_multicast_pcbs_alive = call->init;'),
+    'gate closed during init': ('    s_multicast_pcbs_alive = call->init;\n    esp_err_t err = call->fn(call->ctx);', '    if (!call->init) s_multicast_pcbs_alive = false;\n    esp_err_t err = call->fn(call->ctx);\n    s_multicast_pcbs_alive = call->init;'),
+    'BBR events not replayed': ('s_br_callback(OT_CHANGED_THREAD_NETIF_STATE | OT_CHANGED_THREAD_BACKBONE_ROUTER_STATE,', 's_br_callback(0,'),
+    'BBR state event not replayed': ('OT_CHANGED_THREAD_NETIF_STATE | OT_CHANGED_THREAD_BACKBONE_ROUTER_STATE,', 'OT_CHANGED_THREAD_NETIF_STATE,'),
+    'BBR sequence not advanced': ('        config.mSequenceNumber++;', ''),
+    'BBR kept without a backbone or after a fault': ('    otBackboneRouterSetEnabled(instance, false);', ''),
+    'BBR kept after a binding fault': ('(suspend_infrastructure(instance));\n    withdraw_backbone_router(instance);', '(suspend_infrastructure(instance));'),
     'cold boot treated as fault': ('if (otBorderRoutingGetState(instance) != OT_BORDER_ROUTING_STATE_UNINITIALIZED)', 'if (true)'),
     'missing session cleanup': ('return nat64_remove_all_sessions();','return ESP_OK;'),
     'wrong session context': ('esp_netif_tcpip_exec(clear_nat64_sessions, NULL)','clear_nat64_sessions(NULL)'),
@@ -231,7 +350,7 @@ with tempfile.TemporaryDirectory() as temp:
     exe=Path(temp)/'binding'
     def build(src):
         sp.run(['c++','-std=c++17','-Wall','-Werror','-fsanitize=undefined',
-                '-fno-sanitize-recover=all','-x','c++','-','-o',str(exe)],input=src,text=True,check=True)
+                '-fno-sanitize-recover=all','-Wno-conversion-null','-x','c++','-','-o',str(exe)],input=src,text=True,check=True)
     actual=adapter+manager
     build(preamble+actual+tests)
     sp.run([exe],check=True)

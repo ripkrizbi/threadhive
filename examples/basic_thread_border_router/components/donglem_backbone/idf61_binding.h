@@ -10,6 +10,8 @@
 #include "openthread/instance.h"
 #include <stddef.h>
 #include "lwip/netif.h"
+#include "freertos/FreeRTOS.h"
+#include "freertos/task.h"
 
 #if !CONFIG_IDF_TARGET_ESP32 || !CONFIG_ESPTOOLPY_FLASHSIZE_16MB || CONFIG_AUTO_UPDATE_RCP || CONFIG_OPENTHREAD_RCP_COMMAND
 #error ThreadHive requires classic ESP32, 16 MiB and external RCP without firmware update
@@ -64,6 +66,113 @@ otError __wrap_otSetStateChangedCallback(otInstance *instance, otStateChangedCal
         s_br_callback_registered = true;
     }
     return err;
+}
+
+// The archive frees its multicast raw PCBs without clearing the pointers, then
+// walks its listener lists. It decides whether to use a PCB from the lwIP
+// backbone netif, which it never clears. Report "no backbone" to the archive
+// whenever the PCBs are not alive: MLD input is ignored and leaving a group
+// during teardown sends nothing. This also covers the first bind, when the
+// netif is already set but no PCB exists yet.
+//
+// The value must change in the same lwIP callback that creates or frees the
+// PCBs. A separate callback would leave a gap in which queued input can run.
+// The archive's callback is private, so substitute the one it passes to
+// esp_netif_tcpip_exec, only for the task inside the init/deinit call.
+typedef struct {
+    esp_netif_callback_fn fn;
+    void *ctx;
+    bool init;
+} multicast_lwip_call_t;
+
+static volatile bool s_multicast_pcbs_alive; // Written in the lwIP context only.
+static TaskHandle_t volatile s_multicast_call_task;
+static bool s_multicast_call_init;
+
+extern struct netif *__real_esp_openthread_get_lwip_backbone_netif(void);
+extern esp_err_t __real_esp_openthread_multicast_router_init(void);
+extern void __real_esp_openthread_multicast_router_deinit(void);
+extern esp_err_t __real_esp_netif_tcpip_exec(esp_netif_callback_fn fn, void *ctx);
+
+struct netif *__wrap_esp_openthread_get_lwip_backbone_netif(void)
+{
+    return s_multicast_pcbs_alive ? __real_esp_openthread_get_lwip_backbone_netif() : NULL;
+}
+
+static esp_err_t multicast_lwip_call(void *arg)
+{
+    multicast_lwip_call_t *call = (multicast_lwip_call_t *)arg;
+    // Init creates both PCBs before it reads the netif. Deinit frees them
+    // before it reads the netif. No other lwIP work runs inside this callback.
+    s_multicast_pcbs_alive = call->init;
+    esp_err_t err = call->fn(call->ctx);
+    if (err != ESP_OK) {
+        s_multicast_pcbs_alive = false; // Failed init already freed the PCBs.
+    }
+    return err;
+}
+
+esp_err_t __wrap_esp_netif_tcpip_exec(esp_netif_callback_fn fn, void *ctx)
+{
+    TaskHandle_t owner = s_multicast_call_task;
+    if (!owner || owner != xTaskGetCurrentTaskHandle()) {
+        return __real_esp_netif_tcpip_exec(fn, ctx);
+    }
+    multicast_lwip_call_t call = {.fn = fn, .ctx = ctx, .init = s_multicast_call_init};
+    return __real_esp_netif_tcpip_exec(multicast_lwip_call, &call);
+}
+
+// Both calls hold the outer OT lock, so there is one owner at a time.
+esp_err_t __wrap_esp_openthread_multicast_router_init(void)
+{
+    s_multicast_call_init = true;
+    s_multicast_call_task = xTaskGetCurrentTaskHandle();
+    esp_err_t err = __real_esp_openthread_multicast_router_init();
+    s_multicast_call_task = NULL;
+    return err;
+}
+
+void __wrap_esp_openthread_multicast_router_deinit(void)
+{
+    s_multicast_call_init = false;
+    s_multicast_call_task = xTaskGetCurrentTaskHandle();
+    __real_esp_openthread_multicast_router_deinit();
+    s_multicast_call_task = NULL;
+}
+
+// The Backbone Router service follows the backbone. Withdraw it when there is
+// none, so another Backbone Router can take over and this one does not accept
+// multicast registrations it cannot serve. This changes Thread Network Data
+// only, never the role, attachment or dataset.
+static void withdraw_backbone_router(otInstance *instance)
+{
+    otBackboneRouterSetEnabled(instance, false);
+}
+
+// Withdrawing clears the listener table, so a new sequence number is needed to
+// make devices register again. It also guarantees a Network Data change. With
+// identical data OpenThread never re-evaluates the state and stays Secondary.
+static esp_err_t advance_backbone_router_sequence(otInstance *instance)
+{
+    if (otBackboneRouterGetState(instance) != OT_BACKBONE_ROUTER_STATE_DISABLED) {
+        return ESP_OK; // Direct interface change: keep the service and its listeners.
+    }
+    otBackboneRouterConfig config;
+    otBackboneRouterGetConfig(instance, &config);
+    switch (config.mSequenceNumber) { // As in OpenThread's Local::IncrementSequenceNumber.
+    case 126:
+    case 127:
+        config.mSequenceNumber = 0;
+        break;
+    case 254:
+    case 255:
+        config.mSequenceNumber = 128;
+        break;
+    default:
+        config.mSequenceNumber++;
+        break;
+    }
+    return otBackboneRouterSetConfig(instance, &config) == OT_ERROR_NONE ? ESP_OK : ESP_FAIL;
 }
 
 static esp_err_t clear_nat64_sessions(void *unused)
@@ -150,11 +259,20 @@ static esp_err_t bind_infrastructure(otInstance *instance, esp_netif_t *target,
         }
         s_br_callback_registered = true;
     }
-    // Run the archive's own lazy NAT64 initialization so its private initialized
-    // flag stays consistent. Direct nat64_init here would leave that flag false
-    // and a later callback could initialize an already-up netif a second time.
+    err = advance_backbone_router_sequence(instance);
+    if (err != ESP_OK) {
+        return err;
+    }
+    // Registration does not replay events missed while detached or before the
+    // first bind. Replay the two the archive acts on. The netif event is its only
+    // path to enable the Backbone Router. The Backbone Router event restores
+    // forwarding and probes listeners if this device is already Primary.
+    // Either call also runs the archive's own lazy NAT64 initialization, keeping
+    // its private initialized flag consistent. Direct nat64_init here would leave
+    // that flag false and a later callback could initialize an up netif again.
     s_nat64_bind_error = ESP_OK;
-    s_br_callback(0, s_br_callback_context);
+    s_br_callback(OT_CHANGED_THREAD_NETIF_STATE | OT_CHANGED_THREAD_BACKBONE_ROUTER_STATE,
+                  s_br_callback_context);
     if (s_nat64_bind_error != ESP_OK) {
         return s_nat64_bind_error;
     }
